@@ -1014,14 +1014,29 @@ int qe_get_word(EditState *s, char *buf, int buf_size,
     return out->len;
 }
 
+void qe_activate_region(EditState *s)
+{
+    s->region_active = 1;
+    s->region_style = s->qs->hilite_region ? QE_STYLE_REGION_HILITE : 0;
+}
+
+void qe_deactivate_region(EditState *s)
+{
+    s->region_active = 0;
+    s->region_style = 0;
+}
+
 void do_mark_region(EditState *s, int mark, int offset)
 {
     /* CG: Should have local and global mark rings */
     s->b->mark = clamp_offset(mark, 0, s->b->total_size);
     s->offset = clamp_offset(offset, 0, s->b->total_size);
-    /* activate region hilite */
-    if (s->qs->hilite_region)
-        s->region_style = QE_STYLE_REGION_HILITE;
+    qe_activate_region(s);
+}
+
+int qe_region_is_active(EditState *s)
+{
+    return s->region_active && s->b->mark != s->offset;
 }
 
 /*---------------- Case handling ----------------*/
@@ -1074,7 +1089,7 @@ void do_changecase_region(EditState *s, int arg)
     int offset;
 
     /* deactivate region hilite */
-    s->region_style = 0;
+    qe_deactivate_region(s);
 
     /* WARNING: during case change, the region offsets can change, so
        it is not so simple ! */
@@ -1880,13 +1895,13 @@ int do_delete_selection(EditState *s)
 {
     int res = 0;
 
-    if (s->region_style && s->b->mark != s->offset) {
+    if (qe_region_is_active(s)) {
         /* Delete hilighted region */
         // XXX: make it optional?
         res = eb_delete_range(s->b, s->b->mark, s->offset);
     }
     /* deactivate region hilite */
-    s->region_style = 0;
+    qe_deactivate_region(s);
 
     return res;
 }
@@ -1908,7 +1923,7 @@ void do_char(EditState *s, int key, int argval) {
     if (s->b->flags & BF_READONLY)
         return;
 
-    if (s->region_style && s->b->mark != s->offset) {
+    if (qe_region_is_active(s)) {
         const char *pairs = "<>[](){}''``\"\"";
         const char *p;
         if (key < 255 && (p = strchr(pairs, key)) != NULL) {
@@ -1997,7 +2012,7 @@ void text_write_char(EditState *s, int key)
 
     /* Highlighted region was deleted by caller */
     /* deactivate region hilite */
-    s->region_style = 0;
+    qe_deactivate_region(s);
 
     cur_ch = eb_nextc(s->b, s->offset, &endpos);
     len = eb_encode_char32(s->b, buf, key);
@@ -2309,7 +2324,7 @@ void do_tabulate(EditState *s, int argval)
     if (s->b->flags & BF_READONLY)
         return;
 
-    if (s->region_style) {
+    if (qe_region_is_active(s)) {
         do_indent_rigidly_by(s, s->b->mark, offset, indent * argval);
         return;
     }
@@ -2328,7 +2343,7 @@ void do_tabulate(EditState *s, int argval)
 }
 
 static void do_untabulate(EditState *s) {
-    if (s->region_style) {
+    if (qe_region_is_active(s)) {
         /* unindent the whole highlighted region */
         do_indent_rigidly_to_tab_stop(s, s->b->mark, s->offset, -1);
         return;
@@ -2406,7 +2421,7 @@ static void do_unknown_key(EditState *s) {
 
 void do_keyboard_quit(EditState *s)
 {
-    if (s->flags & WF_POPUP && !s->region_style) {
+    if (s->flags & WF_POPUP && !s->region_active) {
         do_popup_exit(s);
         return;
     }
@@ -2417,7 +2432,7 @@ void do_keyboard_quit(EditState *s)
     }
 #endif
     /* deactivate region hilite */
-    s->region_style = 0;
+    qe_deactivate_region(s);
     /* deactivate search hilite */
     s->isearch_state = NULL;
     s->multi_cursor_active = 0;
@@ -2437,7 +2452,7 @@ void do_set_mark(EditState *s)
 
 void do_maybe_set_mark(EditState *s)
 {
-    if (!s->region_style && is_shift_key(s->qs->last_key)) {
+    if (!s->region_active && is_shift_key(s->qs->last_key)) {
         do_set_mark(s);
     }
 }
@@ -2487,7 +2502,7 @@ void do_kill(EditState *s, int p1, int p2, int dir, int keep)
     EditBuffer *b;
 
     /* deactivate region hilite */
-    s->region_style = 0;
+    qe_deactivate_region(s);
 
     if (p1 > p2) {
         tmp = p1;
@@ -2537,7 +2552,7 @@ void do_kill_line(EditState *s, int argval)
     // XXX: can there be a variable and a function with the same name?
     p1 = s->offset;
     if (argval == NO_ARG) {
-        if (s->region_style && s->b->mark != s->offset) {
+        if (qe_region_is_active(s)) {
             /* kill highlighted region */
             p1 = s->b->mark;
             p2 = s->offset;
@@ -2678,6 +2693,7 @@ void do_exchange_point_and_mark(EditState *s)
     tmp = s->b->mark;
     s->b->mark = s->offset;
     s->offset = tmp;
+    qe_activate_region(s);
     s->center = 1;
 }
 
@@ -7105,7 +7121,7 @@ static void qe_free_multi_cursor(EditState *s) {
 static void do_activate_multi_cursor(EditState *s) {
     if (s->multi_cursor_active)
         return;
-    if (s->region_style) {
+    if (qe_region_is_active(s)) {
         int start_line, start_col, end_line, end_col, line;
         int start = min_int(s->b->mark, s->offset);
         int end = max_int(s->b->mark, s->offset);
@@ -7118,7 +7134,7 @@ static void do_activate_multi_cursor(EditState *s) {
             qe_add_multi_cursor_position(s, pos);
         }
         // TODO: need some way of rendering multi-line cursor
-        s->region_style = 0;
+        qe_deactivate_region(s);
         s->offset = start;
     }
     if (s->multi_cursor_len) {
@@ -7754,7 +7770,7 @@ void switch_to_buffer(EditState *s, EditBuffer *b)
     ModeDef *mode;
 
     /* remove region hilite */
-    s->region_style = 0;
+    qe_deactivate_region(s);
 
     if (b == b0)
         return;
@@ -10019,7 +10035,7 @@ void do_write_region(EditState *s, const char *filename)
     char absname[MAX_FILENAME_SIZE];
 
     /* deactivate region hilite */
-    s->region_style = 0;
+    qe_deactivate_region(s);
 
     canonicalize_absolute_path(s, absname, sizeof(absname), filename);
     put_save_message(s, filename,
@@ -11184,9 +11200,7 @@ static void qe_save_selection(QEmacsState *qs, int copy)
         if (e != NULL && copy) {
             qe_trace_bytes(qs, "copy-region", -1, EB_TRACE_COMMAND);
             do_copy_region(e);
-            /* activate region hilite */
-            if (qs->hilite_region)
-                e->region_style = QE_STYLE_REGION_HILITE;
+            qe_activate_region(e);
         }
     }
 }
@@ -11268,7 +11282,7 @@ static int check_mouse_event(EditState *e, QEEvent *ev) {
                 goto no_handler;
             qe_save_selection(qs, FALSE);
             e->show_selection = 0;
-            e->region_style = 0;
+            qe_deactivate_region(e);
             call_mouse_goto(e, mouse_x - e->xleft, mouse_y - e->ytop, ev);
             qs->motion_type = MOTION_TEXT;
             qs->motion_target = e;

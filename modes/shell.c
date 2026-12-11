@@ -3254,7 +3254,7 @@ static void shell_maybe_toggle_interactive(EditState *e)
     ShellState *s = shell_get_state(e, 1);
 
     /* optionally restore shell interactive mode if point is at end */
-    if (!e->interactive && !e->region_style
+    if (!e->interactive && !qe_region_is_active(e)
     &&  e->qs->shell_mode_auto_interactive
     &&  s && (s->shell_flags & SF_INTERACTIVE) && !s->grab_keys) {
         if (e->offset >= e->b->total_size && e->offset >= s->cur_offset) {

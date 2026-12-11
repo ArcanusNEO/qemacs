@@ -1430,7 +1430,7 @@ static void do_c_indent(EditState *s)
 {
     QEmacsState *qs = s->qs;
 
-    if (!s->region_style
+    if (!qe_region_is_active(s)
     &&  !(s->b->flags & BF_PREVIEW)
     &&  qs->last_cmd_func != (CmdFunc)do_tabulate
     &&  eb_is_in_indentation(s->b, s->offset)) {
