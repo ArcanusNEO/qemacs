@@ -798,6 +798,7 @@ struct EditState {
     int borders_invalid; /* true if window borders should be redrawn */
     int show_selection;  /* if true, the selection is displayed */
 
+    int region_active;  /* mark defines a region, independently of highlighting */
     int region_style;
     int curline_style;
 
@@ -1709,6 +1710,9 @@ void do_bol_nspace(EditState *s);
 void do_eol(EditState *s);
 void do_word_left_right(EditState *s, int n);
 void do_mark_region(EditState *s, int mark, int offset);
+void qe_activate_region(EditState *s);
+void qe_deactivate_region(EditState *s);
+int qe_region_is_active(EditState *s);
 void do_changecase_word(EditState *s, int up);
 void do_changecase_region(EditState *s, int up);
 void do_delete_word(EditState *s, int dir);

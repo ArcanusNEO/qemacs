@@ -1267,7 +1267,7 @@ void do_undo(EditState *s)
     }
 
     /* deactivate region hilite and multi-cursor */
-    s->region_style = 0;
+    qe_deactivate_region(s);
     s->multi_cursor_active = 0;
 
     /* Should actually keep undo state current until new logs are added */
@@ -1352,7 +1352,7 @@ void do_redo(EditState *s)
     }
 
     /* deactivate region hilite */
-    s->region_style = 0;
+    qe_deactivate_region(s);
 
     /* Should actually keep undo state current until new logs are added */
     if (s->qs->last_cmd_func != (CmdFunc)do_undo
