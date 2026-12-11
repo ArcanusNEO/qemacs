@@ -867,6 +867,15 @@ struct EditState {
     int last_yank_end;
     int last_yank_anchor;
     int last_yank_whole_lines;
+    EditBuffer *last_change_buffer;
+    uint64_t last_change_revision;
+    int last_change_depth;
+    int last_change_span;
+    EditBuffer *change_history_buffer;
+    OWNED int *change_history_offsets;
+    OWNED u8 *change_history_states;
+    int change_history_span;
+    uint64_t change_history_revision;
 };
 
 /* Ugly patch for saving/restoring window data upon switching buffer */
@@ -1612,6 +1621,7 @@ void compute_client_area(EditState *s);
 
 /* window handling */
 void edit_close(EditState **sp);
+void edit_forget_buffer(EditState *e, EditBuffer *b);
 EditState *qe_new_window(EditBuffer *b,
                          int x1, int y1, int width, int height, int flags);
 EditBuffer *qe_check_buffer(QEmacsState *qs, EditBuffer **sp);

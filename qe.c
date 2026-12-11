@@ -2605,6 +2605,239 @@ static void do_copy_region_or_line(EditState *s, int n)
     do_whole_line_or_region(s, n, 1);
 }
 
+static void do_goto_last_change(EditState *s, int arg);
+static void do_goto_last_change_reverse(EditState *s, int arg);
+
+enum ChangeHistoryState {
+    CHANGE_HISTORY_UNKNOWN,
+    CHANGE_HISTORY_VALID,
+    CHANGE_HISTORY_INVALID,
+};
+
+enum ChangeHistoryResult {
+    CHANGE_HISTORY_FOUND,
+    CHANGE_HISTORY_EMPTY,
+    CHANGE_HISTORY_TRUNCATED,
+    CHANGE_HISTORY_OOM,
+    CHANGE_HISTORY_MALFORMED,
+};
+
+static void clear_change_history_locations(EditState *s)
+{
+    s->change_history_buffer = NULL;
+    s->change_history_revision = 0;
+    qe_free(&s->change_history_offsets);
+    qe_free(&s->change_history_states);
+    s->change_history_span = 0;
+}
+
+/* Clear references before freeing b; its address may be reused. */
+void edit_forget_buffer(EditState *e, EditBuffer *b)
+{
+    if (e->last_buffer == b)
+        e->last_buffer = NULL;
+    if (e->last_change_buffer == b) {
+        e->last_change_buffer = NULL;
+        e->last_change_revision = 0;
+        e->last_change_depth = 0;
+    }
+    if (e->change_history_buffer == b)
+        clear_change_history_locations(e);
+}
+
+static enum ChangeHistoryResult
+get_change_log_entries(EditState *s, const EditBufferLogSnapshot **sp)
+{
+    switch (eb_log_get_snapshot(s->b, sp)) {
+    case EB_LOG_OK:
+        return CHANGE_HISTORY_FOUND;
+    case EB_LOG_OOM:
+        return CHANGE_HISTORY_OOM;
+    default:
+        return CHANGE_HISTORY_MALFORMED;
+    }
+}
+
+static int prepare_change_history_locations(EditState *s,
+                                            const EditBufferLogSnapshot *snap,
+                                            int span)
+{
+    int count = snap->count;
+
+    if (s->change_history_states
+    &&  s->change_history_buffer == s->b
+    &&  s->change_history_revision == snap->revision
+    &&  s->change_history_span == span)
+        return 0;
+    clear_change_history_locations(s);
+    s->change_history_offsets = qe_malloc_array(int, count);
+    s->change_history_states = qe_mallocz_array(u8, count);
+    if (!s->change_history_offsets || !s->change_history_states) {
+        clear_change_history_locations(s);
+        return -1;
+    }
+    s->change_history_buffer = s->b;
+    s->change_history_revision = snap->revision;
+    s->change_history_span = span;
+    return 0;
+}
+
+static int project_change_history_location(EditState *s,
+                                           const EditBufferLogSnapshot *snap,
+                                           int index, int span)
+{
+    const EditBufferLogEntry *entries = snap->entries;
+    int j;
+    int64_t adj, p1, p2, pos;
+
+    if (s->change_history_states[index] != CHANGE_HISTORY_UNKNOWN)
+        return s->change_history_states[index] == CHANGE_HISTORY_VALID;
+
+    pos = (int64_t)entries[index].offset
+        + (entries[index].op == LOGOP_DELETE ? 0 : entries[index].size);
+    for (j = index + 1; j < snap->count; j++) {
+        const EditBufferLogEntry *e = &entries[j];
+
+        p1 = e->offset;
+        p2 = p1 + (e->op == LOGOP_INSERT ? 0 : e->size);
+        adj = e->op == LOGOP_INSERT ? e->size
+            : e->op == LOGOP_DELETE ? -e->size : 0;
+        if (pos < p1 - span) {
+            continue;
+        } else
+        if (pos > p2 + span) {
+            pos += adj;
+        } else
+        if (span == 0) {
+            pos = p1;
+        } else {
+            s->change_history_states[index] = CHANGE_HISTORY_INVALID;
+            return 0;
+        }
+    }
+    s->change_history_offsets[index] =
+        pos < 0 ? 0 : pos > s->b->total_size ? s->b->total_size : pos;
+    s->change_history_states[index] = CHANGE_HISTORY_VALID;
+    return 1;
+}
+
+static enum ChangeHistoryResult
+find_change_offset(EditState *s, const EditBufferLogSnapshot *snap,
+                   int depth, int direction, int span,
+                   int *depth_ptr, int *offset_ptr,
+                   EditBufferLogEntry *found)
+{
+    int count = snap->count, i;
+
+    if (count == 0)
+        return CHANGE_HISTORY_EMPTY;
+    if (prepare_change_history_locations(s, snap, span) < 0)
+        return CHANGE_HISTORY_OOM;
+
+    for (i = count - depth; i >= 0 && i < count; i -= direction) {
+        if (project_change_history_location(s, snap, i, span)) {
+            *depth_ptr = count - i;
+            *offset_ptr = s->change_history_offsets[i];
+            if (found)
+                *found = snap->entries[i];
+            return CHANGE_HISTORY_FOUND;
+        }
+    }
+    if (direction > 0 && snap->truncated)
+        return CHANGE_HISTORY_TRUNCATED;
+    return CHANGE_HISTORY_EMPTY;
+}
+
+static void goto_last_change(EditState *s, int arg, int default_direction)
+{
+    const EditBufferLogSnapshot *snap;
+    EditBufferLogEntry entry;
+    QEmacsState *qs = s->qs;
+    enum ChangeHistoryResult ret;
+    int depth, direction, new_sequence, offset, span;
+
+    direction = default_direction;
+    if (arg != NO_ARG && arg < 0)
+        direction = -direction;
+    new_sequence = s->last_change_buffer != s->b
+        || s->last_change_revision != s->b->log_revision
+        || (qs->last_cmd_func != (CmdFunc)do_goto_last_change
+            && qs->last_cmd_func != (CmdFunc)do_goto_last_change_reverse);
+    if (new_sequence) {
+        if (direction < 0) {
+            s->last_change_buffer = NULL;
+            s->last_change_revision = 0;
+            s->last_change_depth = 0;
+            put_error(s, "Cannot reverse as the first operation");
+            return;
+        }
+        s->last_change_buffer = s->b;
+        s->last_change_revision = s->b->log_revision;
+        s->last_change_depth = 0;
+    }
+    ret = get_change_log_entries(s, &snap);
+    if (new_sequence && ret == CHANGE_HISTORY_FOUND
+    &&  qs->last_cmd_modified
+    &&  qs->last_cmd_buffer == s->b
+    &&  (qs->completed_cmd_func == (CmdFunc)do_char
+         || qs->completed_cmd_func == (CmdFunc)do_yank)
+    &&  find_change_offset(s, snap, 1, 1, 0, &depth, &offset, NULL)
+            == CHANGE_HISTORY_FOUND
+    &&  offset == s->offset) {
+        s->last_change_depth = depth;
+    }
+    span = arg != NO_ARG ? abs(arg)
+        : new_sequence ? 8 : s->last_change_span;
+    s->last_change_span = span;
+    depth = s->last_change_depth + direction;
+    if (depth < 1) {
+        put_error(s, "No later change info");
+        return;
+    }
+    if (ret == CHANGE_HISTORY_FOUND)
+        ret = find_change_offset(s, snap, depth, direction, span,
+                                 &depth, &offset, &entry);
+    if (ret != CHANGE_HISTORY_FOUND) {
+        switch (ret) {
+        case CHANGE_HISTORY_TRUNCATED:
+            put_error(s, "Older change history is not cached");
+            break;
+        case CHANGE_HISTORY_OOM:
+            put_error(s, "Out of memory for change history");
+            break;
+        case CHANGE_HISTORY_MALFORMED:
+            put_error(s, "Malformed change history");
+            break;
+        default:
+            put_error(s, direction > 0
+                      ? "No further change info" : "No later change info");
+            break;
+        }
+        return;
+    }
+    s->last_change_depth = depth;
+    qe_deactivate_region(s);
+    s->multi_cursor_active = 0;
+    s->offset = offset;
+    s->center = 1;
+    if (span == 0) {
+        put_status(s, "%s %d byte%s",
+                   entry.op == LOGOP_INSERT ? "Inserted" :
+                   entry.op == LOGOP_DELETE ? "Deleted" : "Changed",
+                   entry.size, entry.size == 1 ? "" : "s");
+    }
+}
+
+static void do_goto_last_change(EditState *s, int arg)
+{
+    goto_last_change(s, arg, 1);
+}
+
+static void do_goto_last_change_reverse(EditState *s, int arg)
+{
+    goto_last_change(s, arg, -1);
+}
+
 static EditBuffer *copy_to_temporary_buffer(EditState *s, int start, int end)
 {
     EditBuffer *b = qe_new_buffer(s->qs, "*copy*", BF_SYSTEM);
@@ -8340,6 +8573,8 @@ void edit_close(EditState **sp)
         qe_free(&s->prompt);
         qe_free(&s->caption);
         qe_free(&s->line_shadow);
+        qe_free(&s->change_history_offsets);
+        qe_free(&s->change_history_states);
 #ifndef CONFIG_TINY
         qe_free_multi_cursor(s);
 #endif
@@ -12437,6 +12672,12 @@ static const CmdDef basic_commands[] = {
     CMD2( "forward-word", "M-f, C-right, M-right, C-S-right, M-S-right",
           "Move to the end of the word on or after point",
           do_word_left_right, ESi, "p")
+    CMD2( "goto-last-change", "",
+          "Go to the most recent edit, or an older edit when repeated",
+          do_goto_last_change, ESi, "P")
+    CMD2( "goto-last-change-reverse", "",
+          "Go back toward more recent edits after goto-last-change",
+          do_goto_last_change_reverse, ESi, "P")
     CMD1( "scroll-down", "M-v, pageup, S-pageup",
           "Display the previous page",
           do_scroll_up_down, -2) /* u? */

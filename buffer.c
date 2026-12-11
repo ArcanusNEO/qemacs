@@ -848,10 +848,14 @@ void eb_free(EditBuffer **bp)
 {
     if (*bp) {
         EditBuffer *b = *bp;
+        EditState *e;
         QEmacsState *qs = b->qs;
         EditBuffer **pb;
         EditBuffer *b1;
 
+        /* hidden windows (WF_HIDDEN) are also linked in first_window */
+        for (e = qs->first_window; e; e = e->next_window)
+            edit_forget_buffer(e, b);
         if (qs->last_cmd_buffer == b) {
             qs->last_cmd_buffer = NULL;
             qs->last_cmd_modified = 0;
