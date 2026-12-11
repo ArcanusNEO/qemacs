@@ -2663,6 +2663,115 @@ static void do_duplicate(EditState *s, int n)
     eb_free(&b);
 }
 
+static int get_visual_column(EditBuffer *b, int start, int end)
+{
+    int col = 0, offset, offset1, tw;
+    char32_t c;
+
+    tw = b->tab_width > 0 ? b->tab_width : DEFAULT_TAB_WIDTH;
+    for (offset = start; offset < end; offset = offset1) {
+        c = eb_nextc(b, offset, &offset1);
+        if (c == '\t')
+            col += tw - col % tw;
+        else
+            col += max_int(0, qe_wcwidth(c));
+    }
+    return col;
+}
+
+static int offset_at_visual_column(EditBuffer *b, int start, int end,
+                                   int target, int *spaces)
+{
+    int col = 0, next_col, offset, offset1, tw;
+    char32_t c;
+
+    *spaces = 0;
+    tw = b->tab_width > 0 ? b->tab_width : DEFAULT_TAB_WIDTH;
+    for (offset = start; offset < end; offset = offset1) {
+        if (col >= target)
+            return eb_skip_accents(b, offset);
+        c = eb_nextc(b, offset, &offset1);
+        if (c == '\t') {
+            next_col = col + tw - col % tw;
+            if (next_col > target) {
+                *spaces = next_col - target;
+                return offset1;
+            }
+        } else {
+            next_col = col + max_int(0, qe_wcwidth(c));
+            if (next_col > target)
+                return offset;
+        }
+        if (next_col >= target)
+            return eb_skip_accents(b, offset1);
+        col = next_col;
+    }
+    return end;
+}
+
+static void do_copy_from_above(EditState *s, int n)
+{
+    EditBuffer *b;
+    int bol, c, end, offset, offset1, spaces, start, target;
+
+    if (s->b->flags & BF_READONLY)
+        return;
+    if (s->interactive) {
+        put_error(s, "copy-from-above is not supported in interactive buffers");
+        return;
+    }
+    if (s->multi_cursor_active) {
+        put_error(s, "copy-from-above is not supported with multiple cursors");
+        return;
+    }
+    if (n != NO_ARG && n <= 0)
+        return;
+
+    bol = eb_goto_bol(s->b, s->offset);
+    target = get_visual_column(s->b, bol, s->offset);
+    start = bol;
+    for (;;) {
+        if (start <= 0) {
+            put_error(s, "No nonblank line above");
+            return;
+        }
+        start = eb_prev_line(s->b, start);
+        end = eb_goto_eol(s->b, start);
+        for (offset = start; offset < end; offset = offset1) {
+            c = eb_nextc(s->b, offset, &offset1);
+            if (!qe_isblank(c))
+                break;
+        }
+        if (offset < end)
+            break;
+    }
+
+    start = offset_at_visual_column(s->b, start, end, target, &spaces);
+    if (n != NO_ARG) {
+        if (spaces > n)
+            spaces = n;
+        n -= spaces;
+        for (offset = start; n-- > 0 && offset < end; offset = offset1) {
+            c = eb_nextc(s->b, offset, &offset1);
+            if (c >= ' ')
+                offset1 = eb_skip_accents(s->b, offset1);
+        }
+        end = offset;
+    }
+    b = copy_to_temporary_buffer(s, start, end);
+    if (!b)
+        return;
+    if (!spaces && !b->total_size) {
+        eb_free(&b);
+        return;
+    }
+    qe_deactivate_region(s);
+    s->b->last_log = LOGOP_FREE;
+    s->offset += eb_insert_char32_n(s->b, s->offset, ' ', spaces);
+    s->offset += eb_insert_buffer_convert(s->b, s->offset, b, 0, b->total_size);
+    eb_free(&b);
+}
+
 void do_kill_line(EditState *s, int argval)
 {
     int p1, p2, offset1, dir = 1;
@@ -12392,6 +12501,9 @@ static const CmdDef basic_commands[] = {
     CMD2( "duplicate-dwim", "",
           "Duplicate the current region or line",
           do_duplicate, ESi, "*" "p")
+    CMD2( "copy-from-above-command", "",
+          "Copy text from the nearest nonblank line above",
+          do_copy_from_above, ESi, "*" "P")
     CMD2( "yank", "C-y",
           "Insert the contents of the current entry in the kill ring",
           do_yank, ES, "*")
