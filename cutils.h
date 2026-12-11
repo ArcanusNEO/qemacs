@@ -235,7 +235,7 @@ static inline long strtol_c(const char *str, const char **endptr, int base) {
     return strtol(str, unconst(char **)endptr, base);
 }
 
-static inline long strtoll_c(const char *str, const char **endptr, int base) {
+static inline long long strtoll_c(const char *str, const char **endptr, int base) {
     /*@API utils.string
        Convert the number in the string pointed to by `str` as a `long long`.
        @argument `str` a valid pointer to a C string

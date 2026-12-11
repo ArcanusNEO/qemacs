@@ -302,6 +302,15 @@ QEmacs tries to load a configuration file in @file{~/.qe/config}. Each
 line of the configuration file is a QEmacs command with a C like syntax
 ('-' in command name can be replaced by '_').
 
+The @code{default-tab-width}, @code{default-fill-column},
+@code{default-indent-width}, and @code{default-indent-tabs-mode} variables
+also update existing buffers, windows, and saved window states that still
+inherit the corresponding default. Mode defaults take precedence over
+global defaults, and explicit local settings take precedence over both,
+even when set to the same value. Switching major modes discards the old
+mode defaults, but preserves explicit local settings. Tab and indentation
+widths must be at least 1; the fill column must be at least 2.
+
 Read the example file @file{config.eg} to have some examples.
 
 The following commands are useful:

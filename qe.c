@@ -47,6 +47,7 @@ static EditBuffer *predict_switch_to_buffer(EditState *s);
 static void qe_key_process(QEmacsState *qs, int key);
 
 static int generic_save_window_data(EditState *s);
+static void qe_reset_mode_settings(EditState *s, ModeDef *old_mode, ModeDef *mode);
 static int generic_mode_init(EditState *s);
 static void generic_mode_close(EditState *s);
 static void generic_text_display(EditState *s);
@@ -319,10 +320,10 @@ int eb_command_print_entry(EditBuffer *b, const CmdDef *d, EditState *s) {
 #ifndef CONFIG_TINY
         if (qe_list_bindings(b->qs, d, s->mode, 1, buf, sizeof buf)) {
             if (len + 1 < 40) {
-                b->tab_width = max_int(len + 1, b->tab_width);
+                eb_widen_tab_width(b, len + 1);
                 len += eb_putc(b, '\t');
             } else {
-                b->tab_width = 40;
+                eb_set_mode_tab_width(b, 40);
             }
             len += eb_style_printf(b, QE_STYLE_COMMENT, "  bound to %s", buf);
         }
@@ -2873,6 +2874,7 @@ int edit_set_mode(EditState *s, ModeDef *m)
 {
     int mode_flags = 0;
     EditBuffer *b = s->b;
+    ModeDef *old_mode = s->mode ? s->mode : b->saved_mode;
     const char *errstr = NULL;
     int rc = 0;
 
@@ -2974,6 +2976,7 @@ int edit_set_mode(EditState *s, ModeDef *m)
 
         /* init mode */
         generic_mode_init(s);
+        qe_reset_mode_settings(s, old_mode, m);
         s->wrap = m->default_wrap;
         m->mode_init(s, s->b, MODEF_VIEW | mode_flags);
         if (m->colorize_func)
@@ -3435,27 +3438,184 @@ void do_what_cursor_position(EditState *s)
                abs(s->offset - s->b->mark), col_num + 1);
 }
 
+/* Effective values stay in the existing fields.  Except for initial
+ * inheritance and mode reset, all writes go through these setters.
+ */
+typedef struct QESettingDef {
+    int flag;
+    int buffer_level;
+    size_t offset;
+    size_t default_offset;
+    int minimum;
+} QESettingDef;
+
+static const QESettingDef qe_settings[] = {
+    { QE_LOCAL_TAB_WIDTH, 1, offsetof(EditBuffer, tab_width),
+      offsetof(QEmacsState, default_tab_width), 1 },
+    { QE_LOCAL_FILL_COLUMN, 1, offsetof(EditBuffer, fill_column),
+      offsetof(QEmacsState, default_fill_column), 2 },
+    { QE_LOCAL_INDENT_WIDTH, 0, offsetof(EditState, indent_width),
+      offsetof(QEmacsState, default_indent_width), 1 },
+    { QE_LOCAL_INDENT_TABS_MODE, 0, offsetof(EditState, indent_tabs_mode),
+      offsetof(QEmacsState, default_indent_tabs_mode), 0 },
+};
+
+static int qe_setting_value(const QESettingDef *def, int *value)
+{
+    if (def->flag == QE_LOCAL_INDENT_TABS_MODE)
+        *value = (*value != 0);
+    return *value >= def->minimum ? 0 : -1;
+}
+
+static int qe_store_setting(int *ptr, int value, const QESettingDef *def,
+                            int *user_settings, int *mode_settings, int user)
+{
+    if (qe_setting_value(def, &value) < 0)
+        return -1;
+    if (user) {
+        /* Equal values must still count as explicit user overrides. */
+        *user_settings |= def->flag;
+        *mode_settings &= ~def->flag;
+    } else {
+        if (*user_settings & def->flag)
+            return 0;
+        *mode_settings |= def->flag;
+    }
+    *ptr = value;
+    return 0;
+}
+
+static int qe_set_setting(EditState *s, int *ptr, int value, int user)
+{
+    int i;
+
+    for (i = 0; i < countof(qe_settings); i++) {
+        const QESettingDef *def = &qe_settings[i];
+        void *base = def->buffer_level ? (void *)s->b : (void *)s;
+
+        if (ptr == (int *)((u8 *)base + def->offset)) {
+            int *users = def->buffer_level ? &s->b->user_settings : &s->user_settings;
+            int *modes = def->buffer_level ? &s->b->mode_settings : &s->mode_settings;
+
+            return qe_store_setting(ptr, value, def, users, modes, user);
+        }
+    }
+    return -1;
+}
+
+int qe_set_user_value(EditState *s, int *ptr, int value)
+{
+    return qe_set_setting(s, ptr, value, 1);
+}
+
+int qe_set_mode_value(EditState *s, int *ptr, int value)
+{
+    return qe_set_setting(s, ptr, value, 0);
+}
+
+void eb_set_mode_tab_width(EditBuffer *b, int width)
+{
+    qe_store_setting(&b->tab_width, width, &qe_settings[0],
+                     &b->user_settings, &b->mode_settings, 0);
+}
+
+void eb_widen_tab_width(EditBuffer *b, int min_width)
+{
+    eb_set_mode_tab_width(b, max_int(b->tab_width, min_width));
+}
+
+/* saved_data is an unaligned byte prefix, not a complete EditState. */
+static void qe_inherit_window_setting(void *data, const QESettingDef *def,
+                                      int value)
+{
+    int users, modes;
+
+    memcpy(&users, (u8 *)data + offsetof(EditState, user_settings), sizeof(users));
+    memcpy(&modes, (u8 *)data + offsetof(EditState, mode_settings), sizeof(modes));
+    if (!((users | modes) & def->flag))
+        memcpy((u8 *)data + def->offset, &value, sizeof(value));
+}
+
+int qe_set_default_value(QEmacsState *qs, int *ptr, int value)
+{
+    EditBuffer *b;
+    EditState *s;
+    const QESettingDef *def = NULL;
+    int i;
+
+    for (i = 0; i < countof(qe_settings); i++) {
+        if (ptr == (int *)((u8 *)qs + qe_settings[i].default_offset)) {
+            def = &qe_settings[i];
+            break;
+        }
+    }
+    if (!def || qe_setting_value(def, &value) < 0)
+        return -1;
+    *ptr = value;
+    for (b = qs->first_buffer; b; b = b->next) {
+        if (def->buffer_level) {
+            if (!((b->user_settings | b->mode_settings) & def->flag))
+                *(int *)((u8 *)b + def->offset) = value;
+        } else
+        if (b->saved_data) {
+            qe_inherit_window_setting(b->saved_data, def, value);
+        }
+    }
+    if (!def->buffer_level) {
+        for (s = qs->first_window; s; s = s->next_window)
+            qe_inherit_window_setting(s, def, value);
+    }
+    return 0;
+}
+
+static void qe_reset_mode_settings(EditState *s, ModeDef *old_mode, ModeDef *mode)
+{
+    EditBuffer *b = s->b;
+    int i;
+
+    for (i = 0; i < countof(qe_settings); i++) {
+        const QESettingDef *def = &qe_settings[i];
+        int reset = def->buffer_level
+            ? b->settings_mode && b->settings_mode != mode
+            : old_mode && old_mode != mode;
+        int *users = def->buffer_level ? &b->user_settings : &s->user_settings;
+        int *modes = def->buffer_level ? &b->mode_settings : &s->mode_settings;
+        void *base = def->buffer_level ? (void *)b : (void *)s;
+
+        if (reset && (*modes & def->flag)) {
+            *modes &= ~def->flag;
+            if (!(*users & def->flag))
+                *(int *)((u8 *)base + def->offset) =
+                    *(int *)((u8 *)s->qs + def->default_offset);
+        }
+    }
+    /* Buffer fields are shared by all views, so track the mode that last
+     * applied them.  The first view keeps values set before display.
+     */
+    b->settings_mode = mode;
+}
+
 void do_set_tab_width(EditState *s, int tab_width)
 {
-    if (tab_width > 1)
-        s->b->tab_width = tab_width;
+    if (qe_set_user_value(s, &s->b->tab_width, tab_width) < 0)
+        put_error(s, "Invalid tab width: %d", tab_width);
 }
 
 void do_set_indent_width(EditState *s, int indent_width)
 {
-    if (indent_width > 1)
-        s->indent_width = indent_width;
+    if (qe_set_user_value(s, &s->indent_width, indent_width) < 0)
+        put_error(s, "Invalid indent width: %d", indent_width);
 }
 
 void do_set_indent_tabs_mode(EditState *s, int val)
 {
-    s->indent_tabs_mode = (val != 0);
+    qe_set_user_value(s, &s->indent_tabs_mode, val);
 }
 
 static void do_set_fill_column(EditState *s, int fill_column)
 {
-    if (fill_column > 1)
-        s->b->fill_column = fill_column;
+    if (qe_set_user_value(s, &s->b->fill_column, fill_column) < 0)
+        put_error(s, "Invalid fill column: %d", fill_column);
 }
 
 static char *qe_get_mode_name(EditState *s, char *buf, int size, int full)
@@ -4121,7 +4281,7 @@ void display_init(DisplayState *ds, EditState *e, enum DisplayType do_disp,
     font = select_font(e->screen, styledef.font_style, styledef.font_size);
     ds->default_line_height = font->ascent + font->descent;
     ds->space_width = glyph_width(e->screen, font, ' ');
-    ds->tab_width = ds->space_width * e->b->tab_width;
+    ds->tab_width = ds->space_width * max_int(1, e->b->tab_width);
     ds->height = e->height;
     ds->hex_mode = e->hex_mode;
     ds->y = e->y_disp;
@@ -7588,6 +7748,7 @@ EditState *qe_find_file_window(QEmacsState *qs, const char *filename)
 
 void switch_to_buffer(EditState *s, EditBuffer *b)
 {
+    QEmacsState *qs = s->qs;
     EditBuffer *b0 = s->b;
     EditState *e;
     ModeDef *mode;
@@ -7639,7 +7800,10 @@ void switch_to_buffer(EditState *s, EditBuffer *b)
                 memset(s, 0, SAVED_DATA_SIZE);
                 mode = b->default_mode;
                 /* <default> default values */
-                s->indent_width = s->qs->default_tab_width;
+                s->indent_width = qs->default_indent_width > 0 ?
+                                  qs->default_indent_width :
+                                  DEFAULT_INDENT_WIDTH;
+                s->indent_tabs_mode = qs->default_indent_tabs_mode;
                 s->default_style = QE_STYLE_DEFAULT;
                 s->wrap = mode ? mode->default_wrap : WRAP_AUTO;
             }
@@ -8258,7 +8422,7 @@ void do_minibuffer_complete(EditState *s, int type, int key, int argval) {
         b = e->b;
         b->flags &= ~BF_READONLY;
         eb_delete(b, 0, b->total_size);
-        b->tab_width = 4;
+        eb_set_mode_tab_width(b, 4);
         for (i = 0; i < count; i++) {
             eb_putc(b, ' ');    /* XXX: should use window margins */
             mb->completion->print_entry(&cs, e, outputs[i]->str);
@@ -12584,6 +12748,7 @@ static int qe_init(QEmacsState *qs, int argc, char **argv)
     qs->shell_command_other_window = 1;
 
     qs->default_tab_width = DEFAULT_TAB_WIDTH;
+    qs->default_indent_width = DEFAULT_INDENT_WIDTH;
     qs->default_fill_column = DEFAULT_FILL_COLUMN;
     qs->mmap_threshold = MIN_MMAP_SIZE;
     qs->max_load_size = MAX_LOAD_SIZE;

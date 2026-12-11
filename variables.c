@@ -31,6 +31,10 @@ static QVarType qe_variable_set_value_generic(EditState *s, VarDef *vp, void *pt
                                               const char *value, int num);
 static QVarType qe_variable_set_value_style(EditState *s, VarDef *vp, void *ptr,
                                             const char *value, int num);
+static QVarType qe_variable_set_value_local(EditState *s, VarDef *vp, void *ptr,
+                                            const char *value, int num);
+static QVarType qe_variable_set_value_default(EditState *s, VarDef *vp, void *ptr,
+                                              const char *value, int num);
 
 const char * const var_domain[] = {
     "global",   /* VAR_GLOBAL */
@@ -96,9 +100,13 @@ static VarDef var_table[] = {
            "Maximum size for files to be loaded or mmapped into a buffer." )
     S_VAR( "show-unicode", show_unicode, VAR_NUMBER, VAR_RW_SAVE,   // XXX: need set_value function
            "Set to show non-ASCII characters as unicode escape sequences." )
-    S_VAR( "default-tab-width", default_tab_width, VAR_NUMBER, VAR_RW_SAVE,   // XXX: need set_value function
+    S_VAR_F( "default-tab-width", default_tab_width, VAR_NUMBER, VAR_RW_SAVE, qe_variable_set_value_default,
            "Default value of `tab-width` for buffers that do not override it." )
-    S_VAR( "default-fill-column", default_fill_column, VAR_NUMBER, VAR_RW_SAVE,   // XXX: need set_value function
+    S_VAR_F( "default-indent-width", default_indent_width, VAR_NUMBER, VAR_RW_SAVE, qe_variable_set_value_default,
+           "Default value of `indent-width` for windows that do not override it." )
+    S_VAR_F( "default-indent-tabs-mode", default_indent_tabs_mode, VAR_NUMBER, VAR_RW_SAVE, qe_variable_set_value_default,
+           "Default value of `indent-tabs-mode` for windows that do not override it." )
+    S_VAR_F( "default-fill-column", default_fill_column, VAR_NUMBER, VAR_RW_SAVE, qe_variable_set_value_default,
            "Default value of `fill-column` for buffers that do not override it" )
     S_VAR( "backup-inhibited", backup_inhibited, VAR_NUMBER, VAR_RW_SAVE,
            "Set to prevent automatic backups of modified files" )
@@ -117,16 +125,16 @@ static VarDef var_table[] = {
            "The name of the current buffer." )
     B_VAR( "filename", filename, VAR_CHARS, VAR_RO,
            "The name of the file associated with the current buffer." )
-    B_VAR( "tab-width", tab_width, VAR_NUMBER, VAR_RW,   // XXX: need set_value function
+    B_VAR_F( "tab-width", tab_width, VAR_NUMBER, VAR_RW, qe_variable_set_value_local,
            "Distance between tab stops (for display of tab characters), in columns." )
-    B_VAR( "fill-column", fill_column, VAR_NUMBER, VAR_RW,   // XXX: need set_value function
+    B_VAR_F( "fill-column", fill_column, VAR_NUMBER, VAR_RW, qe_variable_set_value_local,
            "Column beyond which automatic line-wrapping should happen." )
 
     W_VAR_F( "point", offset, VAR_NUMBER, VAR_RW, qe_variable_set_value_offset,    /* should be window-point */
            "Current value of point in this window." )
-    W_VAR( "indent-width", indent_width, VAR_NUMBER, VAR_RW,   // XXX: need set_value function
+    W_VAR_F( "indent-width", indent_width, VAR_NUMBER, VAR_RW, qe_variable_set_value_local,
            "Number of columns to indent by for a syntactic level." )
-    W_VAR( "indent-tabs-mode", indent_tabs_mode, VAR_NUMBER, VAR_RW,
+    W_VAR_F( "indent-tabs-mode", indent_tabs_mode, VAR_NUMBER, VAR_RW, qe_variable_set_value_local,
            "Set if indentation can insert tabs." )
     W_VAR_F( "default-style", default_style, VAR_STYLE, VAR_RW, qe_variable_set_value_style,
            "Default text style for this window." )
@@ -203,6 +211,21 @@ void variable_complete(CompleteState *cp, CompleteFunc enumerate) {
     }
 }
 
+/* Variable storage and setter callbacks use int, even when the source
+ * is a string or a wider QScript expression. */
+static int parse_variable_int(const char *str, int *result)
+{
+    const char *end;
+    long n;
+
+    errno = 0;
+    n = strtol_c(str, &end, 0);
+    if (end == str || *end || errno == ERANGE || n < INT_MIN || n > INT_MAX)
+        return -1;
+    *result = (int)n;
+    return 0;
+}
+
 QVarType qe_get_variable(EditState *s, const char *name,
                          char *buf, int size, int *pnum, int as_source)
 {
@@ -211,7 +234,6 @@ QVarType qe_get_variable(EditState *s, const char *name,
     QETermStyle style = 0;
     const char *str = NULL;
     const void *ptr;
-    const char *endp;
 
     /* find standard variable and user variables */
     vp = qe_find_variable(s->qs, name);
@@ -223,9 +245,7 @@ QVarType qe_get_variable(EditState *s, const char *name,
                 *buf = '\0';
             return VAR_UNKNOWN;
         }
-        num = strtol_c(str, &endp, 0);
-        if (pnum && endp != str && *endp == '\0') {
-            *pnum = num;
+        if (pnum && !parse_variable_int(str, pnum)) {
             return VAR_NUMBER;
         }
         if (as_source)
@@ -314,14 +334,10 @@ QVarType qe_get_variable(EditState *s, const char *name,
 static QVarType qe_variable_set_value_offset(EditState *s, VarDef *vp, void *ptr,
                                              const char *value, int num)
 {
-    if (value) {
-        /* XXX: should have default, min and max values */
+    if (value && parse_variable_int(value, &num))
         return VAR_INVALID;
-    } else {
-        int *pnum = (int *)ptr;
-        *pnum = clamp_offset(num, 0, s->b->total_size);
-        return VAR_NUMBER;
-    }
+    *(int *)ptr = clamp_offset(num, 0, s->b->total_size);
+    return VAR_NUMBER;
 }
 
 static QVarType qe_variable_set_value_style(EditState *s, VarDef *vp, void *ptr,
@@ -329,10 +345,9 @@ static QVarType qe_variable_set_value_style(EditState *s, VarDef *vp, void *ptr,
 {
     QETermStyle style = num;
     if (value && qe_term_style_parse(&style, value)) {
-        const char *p;
-        style = strtol_c(value, &p, 0);
-        if (*p)
+        if (parse_variable_int(value, &num))
             return VAR_INVALID;
+        style = num;
     }
     memcpy(ptr, &style, sizeof(style));
     return VAR_STYLE;
@@ -352,7 +367,7 @@ static QVarType qe_variable_set_value_generic(EditState *s, VarDef *vp, void *pt
             value = buf;
         }
         pstr = (char **)ptr;
-        if (!strequal(*pstr, value)) {
+        if (!*pstr || !strequal(*pstr, value)) {
             if (vp->str_alloc)
                 qe_free(pstr);
             *pstr = qe_strdup(value);
@@ -365,6 +380,8 @@ static QVarType qe_variable_set_value_generic(EditState *s, VarDef *vp, void *pt
             snprintf(buf, sizeof(buf), "%d", num);
             value = buf;
         }
+        if (strlen(value) >= vp->size)
+            return VAR_INVALID;
         if (!strequal(ptr, value)) {
             pstrcpy(ptr, vp->size, value);
             vp->modified = 1;
@@ -372,14 +389,8 @@ static QVarType qe_variable_set_value_generic(EditState *s, VarDef *vp, void *pt
         break;
     case VAR_NUMBER:
     case VAR_STYLE:
-        /* XXX: should have default, min and max values? */
-        if (value) {
-            const char *p;
-            num = strtol_c(value, &p, 0);
-            if (*p) {
-                return VAR_INVALID;
-            }
-        }
+        if (value && parse_variable_int(value, &num))
+            return VAR_INVALID;
         pnum = (int *)ptr;
         if (*pnum != num) {
             *pnum = num;
@@ -392,13 +403,47 @@ static QVarType qe_variable_set_value_generic(EditState *s, VarDef *vp, void *pt
     return vp->type;
 }
 
+static QVarType qe_variable_set_setting(EditState *s, VarDef *vp, void *ptr,
+                                        const char *value, int num, int is_default)
+{
+    int old_value = *(int *)ptr;
+    int rc;
+
+    if (value && parse_variable_int(value, &num))
+        return VAR_INVALID;
+    if (is_default)
+        rc = qe_set_default_value(s->qs, ptr, num);
+    else
+        rc = qe_set_user_value(s, ptr, num);
+    if (rc < 0)
+        return VAR_INVALID;
+    if (*(int *)ptr != old_value)
+        vp->modified = 1;
+    return VAR_NUMBER;
+}
+
+static QVarType qe_variable_set_value_local(EditState *s, VarDef *vp, void *ptr,
+                                            const char *value, int num)
+{
+    return qe_variable_set_setting(s, vp, ptr, value, num, 0);
+}
+
+static QVarType qe_variable_set_value_default(EditState *s, VarDef *vp, void *ptr,
+                                              const char *value, int num)
+{
+    return qe_variable_set_setting(s, vp, ptr, value, num, 1);
+}
+
 QVarType qe_set_variable(EditState *s, const char *name,
-                         const char *value, int num)
+                         const char *value, long long num)
 {
     QEmacsState *qs = s->qs;
     void *ptr;
     VarDef *vp;
 
+    /* Check before creating a user variable or calling any int setter. */
+    if (!value && (num < INT_MIN || num > INT_MAX))
+        return VAR_INVALID;
     vp = qe_find_variable(qs, name);
     if (!vp) {
         /* Create user variable (global/buffer/window/mode?) */
@@ -646,10 +691,10 @@ int eb_variable_print_entry(EditBuffer *b, VarDef *vp, EditState *s, int long_fo
         }
     } else {
         if (len + 2 <= 40) {
-            b->tab_width = max_int(len + 2, b->tab_width);
+            eb_widen_tab_width(b, len + 2);
             len += eb_putc(b, '\t');
         } else {
-            b->tab_width = 40;
+            eb_set_mode_tab_width(b, 40);
         }
         len += eb_style_printf(b, QE_STYLE_COMMENT, "  %s%s",
                                vp->rw ? "" : "read-only ", var_domain[vp->domain]);

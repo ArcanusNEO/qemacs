@@ -4687,7 +4687,7 @@ static int shell_mode_init(EditState *e, EditBuffer *b, int flags)
         if (!(s = shell_get_state(e, 1)))
             return -1;
 
-        e->b->tab_width = 8;
+        qe_set_mode_value(e, &e->b->tab_width, 8);
         e->wrap = WRAP_TERM;
         e->wrap_cols = s->cols;
         if ((s->shell_flags & SF_INTERACTIVE) && !s->grab_keys) {
@@ -4701,7 +4701,7 @@ static int shell_mode_init(EditState *e, EditBuffer *b, int flags)
 static int pager_mode_init(EditState *e, EditBuffer *b, int flags)
 {
     if (e) {
-        e->b->tab_width = 8;
+        qe_set_mode_value(e, &e->b->tab_width, 8);
         e->wrap = pager_mode.default_wrap;
     }
     if (b) {
@@ -4714,7 +4714,7 @@ static int pager_mode_init(EditState *e, EditBuffer *b, int flags)
 static int compilation_mode_init(EditState *e, EditBuffer *b, int flags)
 {
     if (e) {
-        e->b->tab_width = 8;
+        qe_set_mode_value(e, &e->b->tab_width, 8);
         e->wrap = compilation_mode.default_wrap;
     }
     if (b) {
