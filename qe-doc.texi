@@ -188,9 +188,13 @@ M-y                     : yank-pop
 With no active region, @code{kill-region} and @code{copy-region} operate on
 the current line, or on the number of lines specified by a numeric prefix.
 Text copied this way is yanked at the beginning of the current line.
-Whole-line yank operations add a terminating newline when the
+Whole-line duplicate and yank operations add a terminating newline when the
 source final line does not have one, so the inserted text remains a complete
 line.
+
+@code{duplicate-dwim} duplicates the active region or the current line and
+moves point to the first copy. A numeric prefix specifies the number of
+copies.
 
 @section Buffer and file handling
 
