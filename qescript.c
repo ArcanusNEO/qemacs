@@ -1139,10 +1139,14 @@ static int qe_cfg_call(QEmacsDataSource *ds, QEValue *sp, const CmdDef *d) {
 
     /* construct argument type list */
     r = d->spec;
-    if (*r == '*') {
-        r++;
-        if (check_read_only(s))
+    while (*r == '*' || *r == '#') {
+        if (*r == '*' && check_read_only(s))
             return -1;
+        if (*r == '#' && (s->flags & (WF_POPUP | WF_MINIBUF))) {
+            qe_cfg_error(ds, "command '%s' requires a regular window", d->name);
+            return -1;
+        }
+        r++;
     }
 
     /* This argument is always the window */
