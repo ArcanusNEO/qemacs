@@ -1493,7 +1493,7 @@ static int do_eval_buffer_region(EditState *s, int start, int stop, int argval) 
 }
 
 void do_eval_region(EditState *s, int argval) {
-    s->region_style = 0;  /* deactivate region hilite */
+    qe_deactivate_region(s);
 
     do_eval_buffer_region(s, s->b->mark, s->offset, argval);
 }
