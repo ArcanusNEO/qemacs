@@ -1438,6 +1438,7 @@ void do_select_input_method(EditState *s, const char *method);
 void do_switch_input_method(EditState *s);
 void qe_input_methods_init(QEmacsState *qs);
 int qe_load_input_methods(QEmacsState *qs, const char *filename);
+int qe_load_builtin_input_methods(QEmacsState *qs);
 void qe_unload_input_methods(QEmacsState *qs);
 
 /* the following will be suppressed */

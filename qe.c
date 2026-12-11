@@ -12562,7 +12562,8 @@ static int qe_init(QEmacsState *qs, int argc, char **argv)
 #if !defined(CONFIG_TINY)
     int session_loaded = 0;
 #endif
-#if defined(CONFIG_ALL_KMAPS) || defined(CONFIG_UNICODE_JOIN)
+#if !defined(CONFIG_BUILTIN_RESOURCES) \
+    && (defined(CONFIG_ALL_KMAPS) || defined(CONFIG_UNICODE_JOIN))
     char filename[MAX_FILENAME_SIZE];
 #endif
 
@@ -12608,12 +12609,20 @@ static int qe_init(QEmacsState *qs, int argc, char **argv)
     colors_init(qe_styles[0].fg_color, qe_styles[0].bg_color);
 
 #ifdef CONFIG_ALL_KMAPS
+#ifdef CONFIG_BUILTIN_RESOURCES
+    qe_load_builtin_input_methods(qs);
+#else
     if (qe_find_resource_file(qs, filename, sizeof(filename), "kmaps") >= 0)
         qe_load_input_methods(qs, filename);
 #endif
+#endif
 #ifdef CONFIG_UNICODE_JOIN
+#ifdef CONFIG_BUILTIN_RESOURCES
+    load_builtin_ligatures();
+#else
     if (qe_find_resource_file(qs, filename, sizeof(filename), "ligatures") >= 0)
         load_ligatures(filename);
+#endif
 #endif
 
     /* init basic modules */
