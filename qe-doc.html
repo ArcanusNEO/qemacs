@@ -311,6 +311,8 @@ C-b, left               : backward-char
 C-f, right              : forward-char
 M-b, C-left             : backward-word
 M-f, C-right            : forward-word
+M-p                     : goto-last-change
+M-n                     : goto-last-change-reverse
 M-v, prior              : scroll-down
 C-v, next               : scroll-up
 M-z                     : scroll-down-one
@@ -326,6 +328,7 @@ C-i                     : tabulate
 C-q                     : quoted-insert
 RET                     : newline
 C-o                     : open-line
+M-o                     : delete-horizontal-space
 </pre></div>
 
 <p><code>goto-last-change</code> visits the most recent edit in the current
@@ -364,6 +367,8 @@ M-C-w                   : append-next-kill
 C-k                     : kill-line
 C-w                     : kill-region
 M-w                     : copy-region
+M-\                     : duplicate-dwim
+C-\                     : copy-from-above-command
 C-y                     : yank
 M-y                     : yank-pop
 </pre></div>
@@ -497,7 +502,7 @@ C-g                     : abort
 C-x u, C-_              : undo
 C-x (                   : start-kbd-macro
 C-x )                   : end-kbd-macro
-C-x e, C-\              : call-last-kbd-macro
+C-x e                   : call-last-kbd-macro
 </pre></div>
 
 <hr>
@@ -857,12 +862,13 @@ convert the buffer <em>content</em> to another charset.
 </tr></table>
 <h2 class="section">5.2 Input methods</h2>
 
-<p>The current input method can be changed with <kbd>C-x RET \</kbd>
-(<code>set-input-method</code>). You can switch between this input method and
-the default one with &rsquo;C-\&rsquo;.
+<p>Use <kbd>C-x RET C-\</kbd> or <kbd>C-c C-\</kbd> to select and activate an input
+method (<code>set-input-method</code>). Use <kbd>C-x C-\</kbd> to switch between
+that input method and the default one (<code>switch-input-method</code>).
 </p>
-<p>The input methods are currently stored in the resource file &lsquo;<tt>kmaps</tt>&rsquo;.
-They are extracted from the <em>Yudit</em> editor keyboard maps.
+<p>The &lsquo;<tt>kmaps</tt>&rsquo; resource contains keyboard maps extracted from the
+<em>Yudit</em> editor. Builds configured with <code>--enable-builtin-resources</code>
+embed &lsquo;<tt>kmaps</tt>&rsquo; and &lsquo;<tt>ligatures</tt>&rsquo; instead of loading them from disk.
 </p>
 <hr>
 <a name="Bidirectional-editing"></a>

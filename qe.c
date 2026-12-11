@@ -562,7 +562,7 @@ static const char * const epsilon_bindings[] = {
     "M-w", "isearch-yank-word", "isearch",
     "C-y", "isearch-yank-kill", "isearch",
     "M-y", "isearch-yank-line", "isearch",
-    "C-\\", "call-last-kbd-macro", NULL,
+    "C-\\", "copy-from-above-command", NULL,
     "C-x 2", "split-window-above", NULL,
     "C-x 3", "split-window-left", NULL,
     "C-x C-l", "compare-files", NULL,
@@ -584,7 +584,7 @@ static const char * const emacs_bindings[] = {
     "M-w", "isearch-toggle-word-match", "isearch",
     "C-y", "isearch-yank-line", "isearch",
     "M-y", "isearch-yank-kill", "isearch",
-    "C-\\", "toggle-input-method", NULL,
+    "C-\\", "copy-from-above-command", NULL,
     "C-x 2", "split-window-below", NULL,
     "C-x 3", "split-window-right", NULL,
     "C-x C-l", "downcase-region", NULL,
@@ -7172,7 +7172,7 @@ void do_start_kbd_macro(EditState *s)
        Use `end-kbd-macro` (bound to `C-x )`) to finish recording and
        make the macro available.
        Use `name-last-kbd-macro` to give it a permanent name.
-       Use `call-last-kbd-macro` (bound to `C-x e` or `C-\`) to replay
+       Use `call-last-kbd-macro` (bound to `C-x e`) to replay
        the keystrokes.
      */
     QEmacsState *qs = s->qs;
@@ -12672,10 +12672,10 @@ static const CmdDef basic_commands[] = {
     CMD2( "forward-word", "M-f, C-right, M-right, C-S-right, M-S-right",
           "Move to the end of the word on or after point",
           do_word_left_right, ESi, "p")
-    CMD2( "goto-last-change", "",
+    CMD2( "goto-last-change", "M-p",
           "Go to the most recent edit, or an older edit when repeated",
           do_goto_last_change, ESi, "P")
-    CMD2( "goto-last-change-reverse", "",
+    CMD2( "goto-last-change-reverse", "M-n",
           "Go back toward more recent edits after goto-last-change",
           do_goto_last_change_reverse, ESi, "P")
     CMD1( "scroll-down", "M-v, pageup, S-pageup",
@@ -12750,10 +12750,10 @@ static const CmdDef basic_commands[] = {
     CMD2( "copy-region", "M-w",
           "Copy the current region, or whole lines if the region is inactive",
           do_copy_region_or_line, ESi, "p")
-    CMD2( "duplicate-dwim", "",
+    CMD2( "duplicate-dwim", "M-\\",
           "Duplicate the current region or line",
           do_duplicate, ESi, "*" "p")
-    CMD2( "copy-from-above-command", "",
+    CMD2( "copy-from-above-command", "C-\\",
           "Copy text from the nearest nonblank line above",
           do_copy_from_above, ESi, "*" "P")
     CMD2( "yank", "C-y",
@@ -12884,7 +12884,7 @@ static const CmdDef basic_commands[] = {
     CMD0( "end-kbd-macro", "C-x )",
           "End recording a keyboard macro",
           do_end_kbd_macro)
-    CMD2( "call-last-kbd-macro", "C-x e, C-\\",
+    CMD2( "call-last-kbd-macro", "C-x e",
           "Run the last recorded keyboard macro",
           do_call_last_kbd_macro, ESi, "p")
     CMD2( "define-kbd-macro", "",

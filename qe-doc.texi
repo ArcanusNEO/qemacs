@@ -154,6 +154,8 @@ C-b, left               : backward-char
 C-f, right              : forward-char
 M-b, C-left             : backward-word
 M-f, C-right            : forward-word
+M-p                     : goto-last-change
+M-n                     : goto-last-change-reverse
 M-v, prior              : scroll-down
 C-v, next               : scroll-up
 M-z                     : scroll-down-one
@@ -169,6 +171,7 @@ C-i                     : tabulate
 C-q                     : quoted-insert
 RET                     : newline
 C-o                     : open-line
+M-o                     : delete-horizontal-space
 @end example
 
 @code{goto-last-change} visits the most recent edit in the current buffer and
@@ -190,6 +193,8 @@ M-C-w                   : append-next-kill
 C-k                     : kill-line
 C-w                     : kill-region
 M-w                     : copy-region
+M-\                     : duplicate-dwim
+C-\                     : copy-from-above-command
 C-y                     : yank
 M-y                     : yank-pop
 @end example
@@ -253,7 +258,7 @@ C-g                     : abort
 C-x u, C-_              : undo
 C-x (                   : start-kbd-macro
 C-x )                   : end-kbd-macro
-C-x e, C-\              : call-last-kbd-macro
+C-x e                   : call-last-kbd-macro
 @end example
 
 @section Window handling
@@ -405,12 +410,13 @@ convert the buffer @emph{content} to another charset.
 
 @section Input methods
 
-The current input method can be changed with @kbd{C-x RET \}
-(@code{set-input-method}). You can switch between this input method and
-the default one with 'C-\'.
+Use @kbd{C-x RET C-\} or @kbd{C-c C-\} to select and activate an input
+method (@code{set-input-method}). Use @kbd{C-x C-\} to switch between
+that input method and the default one (@code{switch-input-method}).
 
-The input methods are currently stored in the resource file @file{kmaps}.
-They are extracted from the @emph{Yudit} editor keyboard maps.
+The @file{kmaps} resource contains keyboard maps extracted from the
+@emph{Yudit} editor. Builds configured with @code{--enable-builtin-resources}
+embed @file{kmaps} and @file{ligatures} instead of loading them from disk.
 
 @section Bidirectional editing
 

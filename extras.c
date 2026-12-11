@@ -3684,7 +3684,7 @@ static const CmdDef extra_commands[] = {
     CMD3( "delete-trailing-whitespace", "", // (emacs)
           "Delete all the trailing whitespace across the current buffer",
           do_delete_horizontal_space, ESi, "*" "v", DH_FULL)
-    CMD3( "delete-horizontal-space", "M-\\",
+    CMD3( "delete-horizontal-space", "M-o",
           "Delete blanks around point",
           do_delete_horizontal_space, ESi, "*", DH_POINT)
     CMD2( "delete-blank-lines", "C-x C-o",
