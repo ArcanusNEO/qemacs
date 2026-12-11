@@ -185,6 +185,13 @@ C-y                     : yank
 M-y                     : yank-pop
 @end example
 
+With no active region, @code{kill-region} and @code{copy-region} operate on
+the current line, or on the number of lines specified by a numeric prefix.
+Text copied this way is yanked at the beginning of the current line.
+Whole-line yank operations add a terminating newline when the
+source final line does not have one, so the inserted text remains a complete
+line.
+
 @section Buffer and file handling
 
 @example
