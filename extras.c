@@ -1467,7 +1467,7 @@ static void print_bindings(EditBuffer *b, ModeDef *mode)
 
     start = 0;
     gfound = 0;
-    b->tab_width = 24;
+    eb_set_mode_tab_width(b, 24);
     for (i = 0; i < qs->cmd_array_count; i++) {
         for (j = qs->cmd_array[i].count, d = qs->cmd_array[i].array; j-- > 0; d++) {
             if (qe_list_bindings(qs, d, mode, 0, buf, sizeof(buf))) {
@@ -1557,7 +1557,7 @@ static void wall_chart_prefix(EditState *s, const char *prefix, int argval)
     if (!b)
         return;
 
-    b->tab_width = 16;
+    eb_set_mode_tab_width(b, 16);
     if (argval != 1) {
         // make a complete wall chart with all modes
         mode_wall_chart(b, NULL, NULL, prefix, TRUE);
@@ -2189,7 +2189,7 @@ static void do_describe_buffer(EditState *s, int argval)
 
     eb_style_puts(b1, DESCRIBE_STYLE_HEAD, "Buffer fields:\n");
 
-    b1->tab_width = 12;
+    eb_set_mode_tab_width(b1, 12);
     eb_print_field(b1, "name", "%s\n", b->name);
     eb_print_field(b1, "filename", "%s\n", b->filename);
     eb_print_field(b1, "modified", "%d\n", b->modified);
@@ -2399,7 +2399,7 @@ static void do_describe_window(EditState *s, int argval)
 
     eb_style_puts(b1, DESCRIBE_STYLE_HEAD, "Window fields:\n");
 
-    b1->tab_width = 28;
+    eb_set_mode_tab_width(b1, 28);
     eb_print_field(b1, "xleft, ytop", "%d, %d\n", s->xleft, s->ytop);
     eb_print_field(b1, "width, height", "%d, %d\n", s->width, s->height);
     eb_print_field(b1, "x1, y1, x2, y2", "%d, %d, %d, %d\n", s->x1, s->y1, s->x2, s->y2);
@@ -2498,7 +2498,7 @@ static void do_describe_screen(EditState *e, int argval)
 
     eb_style_puts(b1, DESCRIBE_STYLE_HEAD, "\nScreen fields:\n\n");
 
-    b1->tab_width = 20;
+    eb_set_mode_tab_width(b1, 20);
     eb_print_field(b1, "dpy.name", "%s\n", s->dpy.name);
     eb_print_field(b1, "width, height", "%d, %d\n", s->width, s->height);
     eb_print_field(b1, "charset", "%s\n", s->charset->name);
@@ -3024,7 +3024,7 @@ static int charname_print_entry(CompleteState *cp, EditState *s, const char *nam
     if (p != NULL) {
         char cbuf[MAX_CHAR_BYTES + 1];
         char32_t code = strtol(p + 1, NULL, 16);
-        s->b->tab_width = max_int(s->b->tab_width, min_int(60, 2 + (p - name)));
+        eb_widen_tab_width(s->b, min_int(60, 2 + (p - name)));
         return eb_printf(s->b, "%s  %s", name,
                          utf8_char32_to_string(cbuf, code));
     } else {
@@ -3079,7 +3079,7 @@ static int eb_print_color(EditBuffer *b, const char *name) {
         rgb = qe_unmap_color(bg, 8192);
     }
     len = eb_style_puts(b, QE_STYLE_FUNCTION, name);
-    b->tab_width = max_int(b->tab_width, len + 2);
+    eb_widen_tab_width(b, len + 2);
     eb_putc(b, '\t');
     len += 1;
     len += eb_printf(b, " %-10s ", alt_name);
@@ -3108,7 +3108,7 @@ int style_print_entry(CompleteState *cp, EditState *s, const char *name) {
     int show_sample = 0;
 
     len = eb_style_puts(b, QE_STYLE_FUNCTION, name);
-    b->tab_width = max_int(b->tab_width, len + 2);
+    eb_widen_tab_width(b, len + 2);
     if ((stp = find_style(name, &index)) != NULL) {
         style = index;
         qe_styledef_string(buf, countof(buf), stp);
@@ -3138,7 +3138,7 @@ static void do_list_styles(EditState *s, int argval) {
     start = b->offset;
     for (i = 0; i < QE_STYLE_NB; i++) {
         len = eb_style_puts(b, QE_STYLE_FUNCTION, qe_styles[i].name);
-        b->tab_width = max_int(b->tab_width, len + 2);
+        eb_widen_tab_width(b, len + 2);
         eb_putc(b, '\t');
         eb_printf(b, "%2d  ", i);
         eb_style_puts(b, i, "[  Sample  ]");
