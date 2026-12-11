@@ -3583,6 +3583,8 @@ static void do_shell_kill_beginning_of_line(EditState *s, int argval)
 
 static void do_shell_yank(EditState *e)
 {
+    e->qs->last_yank_window = NULL;
+    e->qs->last_yank_buffer = NULL;
     if (e->interactive) {
         /* yank from kill-ring and insert via shell_write_char().
          * This will cause a deadlock if kill buffer contents is too

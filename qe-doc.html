@@ -359,6 +359,15 @@ C-y                     : yank
 M-y                     : yank-pop
 </pre></div>
 
+<p>With no active region, <code>kill-region</code> and
+<code>copy-region</code> operate on the current line, or on the number of
+lines specified by a numeric prefix. Text copied this way is yanked at the
+beginning of the current line.</p>
+
+<p>Whole-line yank operations add a terminating newline when the
+source final line does not have one, so the inserted text remains a complete
+line.</p>
+
 <hr>
 <a name="Buffer-and-file-handling"></a>
 <table class="header" cellpadding="1" cellspacing="1" border="0">

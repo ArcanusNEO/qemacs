@@ -6,6 +6,8 @@
 //
 // underscores can be used in command names instead of dash.
 //
+// Region commands operate on whole lines when the region is inactive.
+//
 // Changing a default updates existing buffers/windows that still inherit it.
 // Mode defaults override global defaults; explicit local settings override both.
 // Switching major modes resets old mode defaults, but keeps local settings.
