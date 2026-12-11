@@ -804,6 +804,11 @@ void eb_free(EditBuffer **bp)
         EditBuffer **pb;
         EditBuffer *b1;
 
+        if (qs->last_cmd_buffer == b) {
+            qs->last_cmd_buffer = NULL;
+            qs->last_cmd_modified = 0;
+        }
+
         // XXX should use qe_free_mode_data()
         /* free b->mode_data_list by calling destructors */
         while (b->mode_data_list) {
@@ -1156,6 +1161,8 @@ static void eb_addlog(EditBuffer *b, enum LogOperation op,
     int was_modified, len, size_trailer;
     LogBuffer lb;
     EditBufferCallbackList *l;
+
+    b->change_count++;
 
     /* callbacks and logging disabled for composite undo phase */
     if (b->save_log & 2)

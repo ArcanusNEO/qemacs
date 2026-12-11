@@ -1174,6 +1174,7 @@ static void qe_cfg_free_args(QEmacsDataSource *ds, int nb_args,
 
 static int qe_cfg_call(QEmacsDataSource *ds, QEValue *sp, const CmdDef *d) {
     EditState *s = ds->s;
+    QECommandSnapshot command;
     QEmacsState *qs = s->qs;
     const char *r;
     int nb_args, sep, i, ret;
@@ -1301,11 +1302,11 @@ static int qe_cfg_call(QEmacsDataSource *ds, QEValue *sp, const CmdDef *d) {
         return -1;
     }
 
-    qs->this_cmd_func = d->action.func;
+    qe_command_begin(qs, s, d->action.func, &command);
     qs->ec.function = d->name;
     call_func(d->sig, d->action, nb_args, args, args_type);
+    qe_command_complete(qs, &command);
     qs->ec.function = NULL;
-    qs->last_cmd_func = qs->this_cmd_func;
     if (qs->active_window)
         s = qs->active_window;
     qe_check_window(qs, &s);

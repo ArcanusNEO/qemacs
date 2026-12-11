@@ -6068,6 +6068,45 @@ void exec_command(EditState *s, const CmdDef *d, int argval, int key)
     parse_arguments(es);
 }
 
+void qe_command_begin(QEmacsState *qs, EditState *s, CmdFunc func,
+                      QECommandSnapshot *snapshot)
+{
+    qs->this_cmd_func = func;
+    snapshot->window = s;
+    snapshot->buffer = s->b;
+    snapshot->change_count = s->b->change_count;
+    snapshot->serial = qs->command_serial;
+}
+
+static void qe_command_record_change(QEmacsState *qs, EditState *s,
+                                     EditBuffer *buffer, uint64_t change_count)
+{
+    if (s && s->b == buffer) {
+        qs->last_cmd_buffer = buffer;
+        qs->last_cmd_modified = buffer->change_count != change_count;
+    } else {
+        qs->last_cmd_buffer = NULL;
+        qs->last_cmd_modified = 0;
+    }
+}
+
+void qe_command_complete(QEmacsState *qs, const QECommandSnapshot *snapshot)
+{
+    EditBuffer *b = snapshot->buffer;
+    EditState *s = snapshot->window;
+    int nested = qs->command_serial != snapshot->serial;
+
+    /* Nested dispatch already completed and recorded the effective command. */
+    if (!nested) {
+        qs->completed_cmd_func = qs->this_cmd_func;
+        qe_check_window(qs, &s);
+        qe_check_buffer(qs, &b);
+        qe_command_record_change(qs, s, b, snapshot->change_count);
+    }
+    qs->command_serial++;
+    qs->last_cmd_func = qs->this_cmd_func;
+}
+
 static void cmd_save_buffer_key(QEmacsState *qs, void *opaque, int ch)
 {
     ExecCmdState *es = opaque;
@@ -6152,6 +6191,7 @@ static void parse_arguments(ExecCmdState *es)
     QEmacsState *qs = es->qs;
     EditState *s = exec_cmd_target(es);
     EditBuffer *this_buffer;
+    QECommandSnapshot command;
     QErrorContext ec;
     const CmdDef *d = es->d;
     CmdArg *argp;
@@ -6292,7 +6332,7 @@ static void parse_arguments(ExecCmdState *es)
     }
     // XXX: reset es->argval?
 
-    qs->this_cmd_func = d->action.func;
+    qe_command_begin(qs, s, d->action.func, &command);
     qs->cmd_start_time = get_clock_ms();
 
     while (rep_count --> 0) {
@@ -6346,7 +6386,7 @@ static void parse_arguments(ExecCmdState *es)
     if (s && elapsed_time >= 100)
         put_status(s, "|%s: %dms", d->name, elapsed_time);
 
-    qs->last_cmd_func = qs->this_cmd_func;
+    qe_command_complete(qs, &command);
  fail:
     free_cmd(&es);
 }
@@ -7428,6 +7468,8 @@ static void qe_key_process(QEmacsState *qs, int key)
             int argval = c->argval;
             int multi_cursor_active = s->multi_cursor_active;
             EditBuffer *this_buffer = s->b;
+            uint64_t change_count = this_buffer->change_count;
+            uint64_t command_serial = qs->command_serial;
 
             if (c->has_arg & HAS_ARG_NEGATIVE)
                 argval = -argval;
@@ -7495,6 +7537,12 @@ static void qe_key_process(QEmacsState *qs, int key)
                         s->multi_cursor_active = 0;
                     }
                 }
+            }
+            /* Do not overwrite nested or still-pending command state. */
+            if (qs->command_serial == command_serial + 1
+            ||  (multi_cursor_active
+                 && qs->command_serial != command_serial)) {
+                qe_command_record_change(qs, s, this_buffer, change_count);
             }
         }
         if (qs->defining_macro) {
