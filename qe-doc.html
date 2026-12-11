@@ -328,6 +328,15 @@ RET                     : newline
 C-o                     : open-line
 </pre></div>
 
+<p><code>goto-last-change</code> visits the most recent edit in the current
+buffer and then progressively older edits when repeated.
+<code>goto-last-change-reverse</code> moves back toward more recent edits.
+Changes within eight buffer positions are treated as one location by default;
+a numeric prefix changes this span. A negative prefix also reverses the
+traversal direction. Reverse traversal is only available after starting a
+change-history navigation sequence. The navigation cache retains the 4096
+most recent changes and reports when older history has been truncated.</p>
+
 <hr>
 <a name="Region-handling_002c-kill-commands"></a>
 <table class="header" cellpadding="1" cellspacing="1" border="0">
