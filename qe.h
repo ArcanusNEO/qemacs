@@ -436,6 +436,7 @@ struct EditBuffer {
     /* undo system */
     int save_log;    /* if true, each buffer operation is logged */
     int log_new_index, log_current;
+    uint64_t change_count;
     enum LogOperation last_log;
     int last_log_char;
     int nb_logs;
@@ -1005,6 +1006,13 @@ typedef struct QErrorContext {
 
 typedef void (*CmdFunc)(void);
 
+typedef struct QECommandSnapshot {
+    EditState *window;
+    EditBuffer *buffer;
+    uint64_t change_count;
+    uint64_t serial;
+} QECommandSnapshot;
+
 struct CmdDefArray {
     const struct CmdDef *array;
     int count;
@@ -1075,6 +1083,10 @@ struct QEmacsState {
     /* XXX: move these to ec */
     CmdFunc last_cmd_func; /* last executed command function call */
     CmdFunc this_cmd_func; /* current executing command */
+    CmdFunc completed_cmd_func;
+    uint64_t command_serial;
+    EditBuffer *last_cmd_buffer;
+    int last_cmd_modified;
     int cmd_start_time;
     /* keyboard macros */
     int defining_macro;
@@ -1774,6 +1786,9 @@ void call_func(CmdSig sig, CmdProto func, int nb_args, CmdArg *args,
                unsigned char *args_type);
 int parse_arg(const char **pp, CmdArgSpec *ap);
 void exec_command(EditState *s, const CmdDef *d, int argval, int key);
+void qe_command_begin(QEmacsState *qs, EditState *s, CmdFunc func,
+                      QECommandSnapshot *snapshot);
+void qe_command_complete(QEmacsState *qs, const QECommandSnapshot *snapshot);
 void do_execute_command(EditState *s, const char *cmd, int argval);
 void window_display(EditState *s);
 void do_prefix_argument(EditState *s, int key);
