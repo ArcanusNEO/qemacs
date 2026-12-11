@@ -1774,7 +1774,7 @@ this pointer.
 Note: call this function with a constant string and the address of a
 `const char *`.
 
-### `long strtoll_c(const char *str, const char **endptr, int base);`
+### `long long strtoll_c(const char *str, const char **endptr, int base);`
 
 Convert the number in the string pointed to by `str` as a `long long`.
 

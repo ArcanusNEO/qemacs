@@ -680,6 +680,15 @@ C-x C-d                 : dired
 line of the configuration file is a QEmacs command with a C like syntax
 (&rsquo;-&rsquo; in command name can be replaced by &rsquo;_&rsquo;).
 </p>
+<p>The <code>default-tab-width</code>, <code>default-fill-column</code>,
+<code>default-indent-width</code>, and <code>default-indent-tabs-mode</code> variables
+also update existing buffers, windows, and saved window states that still
+inherit the corresponding default. Mode defaults take precedence over
+global defaults, and explicit local settings take precedence over both,
+even when set to the same value. Switching major modes discards the old
+mode defaults, but preserves explicit local settings. Tab and indentation
+widths must be at least 1; the fill column must be at least 2.
+</p>
 <p>Read the example file &lsquo;<tt>config.eg</tt>&rsquo; to have some examples.
 </p>
 <p>The following commands are useful:

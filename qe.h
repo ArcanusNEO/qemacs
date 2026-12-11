@@ -383,6 +383,13 @@ typedef struct EditBufferDataType {
 #define BC_REUSE   0x100000  /* reuse existing buffer with same name */
 #define BC_CLEAR   0x200000  /* reuse existing buffer and clear it */
 
+enum QELocalSetting {
+    QE_LOCAL_TAB_WIDTH = 1 << 0,
+    QE_LOCAL_FILL_COLUMN = 1 << 1,
+    QE_LOCAL_INDENT_WIDTH = 1 << 2,
+    QE_LOCAL_INDENT_TABS_MODE = 1 << 3,
+};
+
 struct EditBuffer {
     OWNED Page *page_table;
     int nb_pages;
@@ -468,6 +475,9 @@ struct EditBuffer {
 
     int tab_width;
     int fill_column;
+    int user_settings; /* options explicitly set by the user */
+    int mode_settings; /* options supplied by a mode or buffer layout */
+    ModeDef *settings_mode; /* owner of the current buffer mode defaults */
     EOLType eol_type;
 
     OWNED EditBuffer *next; /* next editbuffer in qe_state buffer list */
@@ -740,6 +750,8 @@ struct EditState {
     int overwrite;          /* insert/overtype mode */
     int indent_width;       /* amount of whitespace for block indentation */
     int indent_tabs_mode;   /* if true, use tabs to indent */
+    int user_settings;      /* options explicitly set by the user */
+    int mode_settings;      /* options supplied by the mode */
     int interactive;        /* true if interaction is done instead of editing
                                (e.g. for shell mode or HTML) */
     int force_highlight;    /* if true, force showing of cursor even if
@@ -1107,6 +1119,8 @@ struct QEmacsState {
     int mmap_threshold; /* minimum file size for mmap */
     int max_load_size;  /* maximum file size for loading in memory */
     int default_tab_width;      /* DEFAULT_TAB_WIDTH */
+    int default_indent_width;   /* DEFAULT_INDENT_WIDTH */
+    int default_indent_tabs_mode;
     int default_fill_column;    /* DEFAULT_FILL_COLUMN */
     EOLType default_eol_type;  /* EOL_UNIX */
     int flag_split_window_change_focus;
@@ -1727,6 +1741,12 @@ void do_what_cursor_position(EditState *s);
 int find_indent(EditState *s, int offset, int pos, int *offsetp);
 int make_indent(EditState *s, int offset, int offset2, int pos, int target);
 void do_set_tab_width(EditState *s, int tab_width);
+/* Setting setters return -1 for an unknown field or an invalid value. */
+int qe_set_user_value(EditState *s, int *ptr, int value);
+int qe_set_mode_value(EditState *s, int *ptr, int value);
+int qe_set_default_value(QEmacsState *qs, int *ptr, int value);
+void eb_set_mode_tab_width(EditBuffer *b, int width);
+void eb_widen_tab_width(EditBuffer *b, int min_width);
 void do_set_indent_width(EditState *s, int indent_width);
 void do_set_indent_tabs_mode(EditState *s, int val);
 void display_window_borders(EditState *e);
