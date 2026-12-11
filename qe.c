@@ -5596,7 +5596,9 @@ static void generic_text_display(EditState *s)
 }
 
 typedef struct ExecCmdState {
+    QEmacsState *qs;
     EditState *s;
+    EditBuffer *buffer;
     const CmdDef *d;
     int nb_args;
     int has_arg;
@@ -5865,7 +5867,9 @@ void exec_command(EditState *s, const CmdDef *d, int argval, int key)
     if (!es)
         return;
 
+    es->qs = qs;
     es->s = s;
+    es->buffer = s->b;
     es->d = d;
     if (argval == NO_ARG) {
         es->has_arg = 0;
@@ -5955,18 +5959,36 @@ static void cmd_save_buffer_confirm_cb(void *opaque, char *reply, CompletionDef 
     qe_free(&reply);
 }
 
+static EditState *exec_cmd_target(ExecCmdState *es)
+{
+    EditState *s = es->s;
+
+    if (!qe_check_window(es->qs, &s) || s->b != es->buffer)
+        return NULL;
+    es->s = s;
+    es->args[0].s = s;
+    return s;
+}
+
 /* parse as much arguments as possible. ask value to user if possible */
 static void parse_arguments(ExecCmdState *es)
 {
-    EditState *s = es->s;
+    QEmacsState *qs = es->qs;
+    EditState *s = exec_cmd_target(es);
     EditBuffer *this_buffer;
-    QEmacsState *qs = s->qs;
     QErrorContext ec;
     const CmdDef *d = es->d;
     CmdArg *argp;
     CmdArgSpec cas;
     int ret, rep_count, get_arg, type;
     int elapsed_time;
+
+    if (!s) {
+        if (qs->key_ctx.grab_key_opaque == es)
+            qe_ungrab_keys(qs);
+        put_error(qs->active_window, "Command target no longer exists");
+        goto fail;
+    }
 
     while ((ret = parse_arg(&es->ptype, &cas)) != 0) {
         if (ret < 0 || es->nb_args >= MAX_CMD_ARGS) {
@@ -6176,6 +6198,7 @@ static void free_cmd(ExecCmdState **esp)
 static void arg_edit_cb(void *opaque, char *str, CompletionDef *completion)
 {
     ExecCmdState *es = opaque;
+    EditState *s;
     int index, val;
     const char *p;
 
@@ -6186,16 +6209,20 @@ static void arg_edit_cb(void *opaque, char *str, CompletionDef *completion)
         free_cmd(&es);
         return;
     }
+    if (!(s = exec_cmd_target(es))) {
+        put_error(es->qs->active_window, "Command target no longer exists");
+        goto fail;
+    }
     index = es->nb_args - 1;
     switch (es->args_type[index]) {
     case CMD_ARG_INT:
         if (completion && completion->convert_entry) {
-            val = completion->convert_entry(es->s, str, &p);
+            val = completion->convert_entry(s, str, &p);
         } else {
             val = strtol_c(str, &p, 0);
         }
         if (*p != '\0') {
-            put_error(es->s, "Invalid number: %s", str);
+            put_error(s, "Invalid number: %s", str);
             goto fail;
         }
         es->args[index].n = val;
@@ -8461,6 +8488,7 @@ static void do_minibuffer_get_binary(EditState *s)
 void do_minibuffer_exit(EditState *s, int do_abort)
 {
     char buf[4096], *retstr;
+    QEmacsState *qs = s->qs;
     MinibufState *mb;
     CompletionDef *completion;
     StringArray *hist;
@@ -8538,10 +8566,12 @@ void do_minibuffer_exit(EditState *s, int do_abort)
 
     /* Force status update and call the callback */
     if (do_abort) {
-        put_error(target, "Canceled.");
+        if (qe_check_window(qs, &target))
+            put_error(target, "Canceled.");
         (*cb)(opaque, NULL, NULL);
     } else {
-        put_status(target, "!");
+        if (qe_check_window(qs, &target))
+            put_status(target, "!");
         retstr = qe_strdup(buf);
         (*cb)(opaque, retstr, completion);
     }
