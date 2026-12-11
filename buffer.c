@@ -808,6 +808,10 @@ void eb_free(EditBuffer **bp)
             qs->last_cmd_buffer = NULL;
             qs->last_cmd_modified = 0;
         }
+        if (qs->last_yank_buffer == b) {
+            qs->last_yank_window = NULL;
+            qs->last_yank_buffer = NULL;
+        }
 
         // XXX should use qe_free_mode_data()
         /* free b->mode_data_list by calling destructors */

@@ -2495,10 +2495,11 @@ void do_append_next_kill(qe__unused__ EditState *s)
     /* do nothing! */
 }
 
-void do_kill(EditState *s, int p1, int p2, int dir, int keep)
+static EditBuffer *do_kill_internal(EditState *s, int p1, int p2, int dir,
+                                    int keep, int whole_lines)
 {
     QEmacsState *qs = s->qs;
-    int len, tmp;
+    int append, len, tmp;
     EditBuffer *b;
 
     /* deactivate region hilite */
@@ -2511,10 +2512,17 @@ void do_kill(EditState *s, int p1, int p2, int dir, int keep)
     }
     len = p2 - p1;
     b = qs->yank_buffers[qs->yank_current];
-    if (!b || !dir || qs->last_cmd_func != (CmdFunc)do_append_next_kill) {
+    append = b && dir && qs->last_cmd_func == (CmdFunc)do_append_next_kill;
+    if (!append) {
         /* append kill if last command was kill already */
         b = qe_new_yank_buffer(qs, s->b);
     }
+    if (!b)
+        return NULL;
+    if (whole_lines && (!append || (b->flags & BF_YANK_WHOLE_LINES)))
+        b->flags |= BF_YANK_WHOLE_LINES;
+    else
+        b->flags &= ~BF_YANK_WHOLE_LINES;
     /* insert at beginning or end depending on kill direction */
     eb_insert_buffer_convert(b, dir < 0 ? 0 : b->total_size, s->b, p1, len);
     if (keep) {
@@ -2534,6 +2542,12 @@ void do_kill(EditState *s, int p1, int p2, int dir, int keep)
         qs->this_cmd_func = (CmdFunc)do_append_next_kill;
     }
     selection_activate(qs->screen);
+    return b;
+}
+
+void do_kill(EditState *s, int p1, int p2, int dir, int keep)
+{
+    do_kill_internal(s, p1, p2, dir, keep, 0);
 }
 
 void do_kill_region(EditState *s) {
@@ -2542,6 +2556,53 @@ void do_kill_region(EditState *s) {
 
 void do_copy_region(EditState *s) {
     do_kill(s, s->b->mark, s->offset, 0, 1);
+}
+
+static void do_whole_line_or_region(EditState *s, int n, int keep)
+{
+    EditBuffer *b;
+    int col, count, dir, end, line, start;
+
+    if (qe_region_is_active(s)) {
+        do_kill(s, s->b->mark, s->offset, keep ? 0 : 1, keep);
+        return;
+    }
+
+    eb_get_pos(s->b, &line, &col, s->offset);
+    count = n;
+    dir = n < 0 ? -1 : 1;
+    start = end = eb_goto_bol(s->b, s->offset);
+    if (n < 0) {
+        while (n++ < 0 && start > 0)
+            start = eb_prev_line(s->b, start);
+    } else {
+        while (n-- > 0 && end < s->b->total_size)
+            end = eb_next_line(s->b, end);
+    }
+    if (start == end) {
+        if (count > 0 && start == s->b->total_size
+        &&  (b = do_kill_internal(s, start, end,
+                                  keep ? 0 : dir, keep, 1)) != NULL) {
+            eb_insert_char32(b, b->total_size, '\n');
+        }
+        return;
+    }
+
+    do_kill_internal(s, start, end, keep ? 0 : dir, keep, 1);
+    if (!keep) {
+        eb_get_pos(s->b, &line, &end, s->offset);
+        s->offset = eb_goto_pos(s->b, line, col);
+    }
+}
+
+static void do_kill_region_or_line(EditState *s, int n)
+{
+    do_whole_line_or_region(s, n, 0);
+}
+
+static void do_copy_region_or_line(EditState *s, int n)
+{
+    do_whole_line_or_region(s, n, 1);
 }
 
 void do_kill_line(EditState *s, int argval)
@@ -2634,14 +2695,15 @@ void do_kill_word(EditState *s, int n)
     }
 }
 
-void do_yank(EditState *s) {
+static void do_yank_internal(EditState *s, int allow_whole_lines)
+{
     /* The behavior is different from emacs:
        emacs: with a C-u prefix, set mark at the end and point at the
          beginning of the yanked block. With a numeric prefix, yank
          the n-th element of the kill-ring
        qemacs: with a C-u prefix, yank n copies of the last killed block
      */
-    int size;
+    int col = 0, line, size, start, whole_lines;
     QEmacsState *qs = s->qs;
     EditBuffer *b;
 
@@ -2656,26 +2718,74 @@ void do_yank(EditState *s) {
 
     s->b->mark = s->offset;
     b = qs->yank_buffers[qs->yank_current];
+    whole_lines = allow_whole_lines && !(s->flags & WF_MINIBUF)
+        && b && (b->flags & BF_YANK_WHOLE_LINES);
+    if (whole_lines) {
+        eb_get_pos(s->b, &line, &col, s->offset);
+        s->offset = eb_goto_bol(s->b, s->offset);
+    }
+    start = s->offset;
     if (b) {
         size = b->total_size;
+        /* strip the newline of a whole line kill in the minibuffer */
+        if ((s->flags & WF_MINIBUF)
+        &&  (b->flags & BF_YANK_WHOLE_LINES) && size > 0
+        &&  eb_prevc(b, size, &line) == '\n') {
+            size = line;
+        }
         if (size > 0) {
             s->b->last_log = LOGOP_FREE;
             s->offset += eb_insert_buffer_convert(s->b, s->offset, b, 0, size);
+            if (whole_lines && eb_prevc(b, size, &line) != '\n')
+                s->offset += eb_insert_char32(s->b, s->offset, '\n');
         }
     }
+    s->b->mark = start;
+    s->last_yank_start = start;
+    s->last_yank_end = s->offset;
+    s->last_yank_whole_lines = allow_whole_lines;
+    qs->last_yank_window = s;
+    qs->last_yank_buffer = s->b;
+    if (whole_lines) {
+        eb_get_pos(s->b, &line, &size, s->offset);
+        s->offset = eb_goto_pos(s->b, line, col);
+    }
+    /* Keep the original insertion point for yank-pop. */
+    s->last_yank_anchor = whole_lines ? s->offset : start;
     qs->this_cmd_func = (CmdFunc)do_yank;
+}
+
+void do_yank(EditState *s)
+{
+    do_yank_internal(s, !qe_region_is_active(s));
+}
+
+static int last_command_was_yank(EditState *s)
+{
+    QEmacsState *qs = s->qs;
+
+    return qs->last_cmd_func == (CmdFunc)do_yank
+        && qs->last_cmd_buffer == s->b
+        && qs->last_yank_window == s
+        && qs->last_yank_buffer == s->b;
 }
 
 void do_yank_pop(EditState *s)
 {
     QEmacsState *qs = s->qs;
+    int allow_whole_lines;
 
-    if (qs->last_cmd_func != (CmdFunc)do_yank) {
+    if (s->multi_cursor_active) {
+        put_error(s, "yank-pop is not supported with multiple cursors");
+        return;
+    }
+    if (!last_command_was_yank(s)) {
         put_error(s, "Previous command was not a yank");
         return;
     }
 
-    eb_delete_range(s->b, s->b->mark, s->offset);
+    allow_whole_lines = s->last_yank_whole_lines;
+    eb_delete_range(s->b, s->last_yank_start, s->last_yank_end);
 
     if (--qs->yank_current < 0) {
         /* get last yank buffer, yank ring may not be full */
@@ -2683,7 +2793,8 @@ void do_yank_pop(EditState *s)
         while (--qs->yank_current && !qs->yank_buffers[qs->yank_current])
             continue;
     }
-    do_yank(s);
+    s->offset = clamp_offset(s->last_yank_anchor, 0, s->b->total_size);
+    do_yank_internal(s, allow_whole_lines);
 }
 
 void do_exchange_point_and_mark(EditState *s)
@@ -2691,7 +2802,8 @@ void do_exchange_point_and_mark(EditState *s)
     int tmp;
 
     tmp = s->b->mark;
-    s->b->mark = s->offset;
+    /* Whole-line yank restores the cursor column beyond the inserted text. */
+    s->b->mark = last_command_was_yank(s) ? s->last_yank_end : s->offset;
     s->offset = tmp;
     qe_activate_region(s);
     s->center = 1;
@@ -8051,6 +8163,10 @@ void edit_close(EditState **sp)
         edit_detach(s);
         if (s->qs->key_ctx.grab_key_opaque == s)
             s->qs->key_ctx.grab_key_opaque = NULL;
+        if (s->qs->last_yank_window == s) {
+            s->qs->last_yank_window = NULL;
+            s->qs->last_yank_buffer = NULL;
+        }
         /* closing the window mode should have freed it already */
         qe_free_mode_data(s->mode_data);
         qe_free(&s->prompt);
@@ -8530,24 +8646,25 @@ static void do_minibuffer_electric_key(EditState *s, int key, int argval) {
 
 static void do_minibuffer_electric_yank(EditState *s) {
     MinibufState *mb = minibuffer_get_state(s, 0);
-    int stop = s->b->total_size;
-    int offset;
+    int offset, start;
     char32_t c;
 
     do_yank(s);
+    start = s->last_yank_start;
 
     /* erase beginning of line if yanking absolute path after / */
-    if (mb && mb->completion && (mb->completion->flags & CF_FILENAME)
+    if (start > 0 && s->last_yank_end > start
+    &&  mb && mb->completion && (mb->completion->flags & CF_FILENAME)
     &&  ((c = eb_nextc(s->b, 0, &offset)) == '/' || c == '~')) {
-        c = eb_prevc(s->b, stop, &offset);
+        c = eb_prevc(s->b, start, &offset);
         if (c == '/') {
             /* check for absolute path */
-            if (eb_match_char32(s->b, stop, '/', NULL)
-            ||  eb_match_char32(s->b, stop, '~', NULL)
-            ||  eb_match_str_utf8(s->b, stop, "http://", NULL)
-            ||  eb_match_str_utf8(s->b, stop, "https://", NULL)
-            ||  eb_match_str_utf8(s->b, stop, "ftp://", NULL)) {
-                eb_delete(s->b, 0, stop);
+            if (eb_match_char32(s->b, start, '/', NULL)
+            ||  eb_match_char32(s->b, start, '~', NULL)
+            ||  eb_match_str_utf8(s->b, start, "http://", NULL)
+            ||  eb_match_str_utf8(s->b, start, "https://", NULL)
+            ||  eb_match_str_utf8(s->b, start, "ftp://", NULL)) {
+                eb_delete(s->b, 0, start);
             }
         }
     }
@@ -11679,6 +11796,9 @@ static int generic_mode_init(EditState *s)
     // XXX: should track insertions at s->offset?
     eb_add_callback(s->b, eb_offset_callback, &s->offset, 0);
     eb_add_callback(s->b, eb_offset_callback, &s->offset_top, 0);
+    eb_add_callback(s->b, eb_offset_callback, &s->last_yank_start, 1);
+    eb_add_callback(s->b, eb_offset_callback, &s->last_yank_end, 0);
+    eb_add_callback(s->b, eb_offset_callback, &s->last_yank_anchor, 0);
     set_colorize_mode(s, NULL);
     return 0;
 }
@@ -11709,6 +11829,13 @@ static void generic_mode_close(EditState *s)
     set_colorize_mode(s, NULL);
     eb_free_callback(s->b, eb_offset_callback, &s->offset);
     eb_free_callback(s->b, eb_offset_callback, &s->offset_top);
+    eb_free_callback(s->b, eb_offset_callback, &s->last_yank_start);
+    eb_free_callback(s->b, eb_offset_callback, &s->last_yank_end);
+    eb_free_callback(s->b, eb_offset_callback, &s->last_yank_anchor);
+    if (s->qs->last_yank_window == s) {
+        s->qs->last_yank_window = NULL;
+        s->qs->last_yank_buffer = NULL;
+    }
 
     /* Should free CRCs when switching display modes */
     qe_free(&s->line_shadow);
@@ -12198,12 +12325,12 @@ static const CmdDef basic_commands[] = {
           "Kill to the end of the word at or after point",
           do_kill_word, ESi, "p")
     /* XXX: should take region as argument, implicit from keyboard */
-    CMD0( "kill-region", "C-w",
-          "Kill the current region",
-          do_kill_region)
-    CMD0( "copy-region", "M-w",
-          "Copy the current region to the kill ring",
-          do_copy_region)
+    CMD2( "kill-region", "C-w",
+          "Kill the current region, or whole lines if the region is inactive",
+          do_kill_region_or_line, ESi, "p")
+    CMD2( "copy-region", "M-w",
+          "Copy the current region, or whole lines if the region is inactive",
+          do_copy_region_or_line, ESi, "p")
     CMD2( "yank", "C-y",
           "Insert the contents of the current entry in the kill ring",
           do_yank, ES, "*")

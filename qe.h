@@ -364,6 +364,7 @@ typedef struct EditBufferDataType {
 #define BF_PREVIEW   0x0008  /* used in dired mode to mark previewed files */
 #define BF_LOADING   0x0010  /* buffer is being loaded */
 #define BF_SAVING    0x0020  /* buffer is being saved */
+#define BF_YANK_WHOLE_LINES 0x0040 /* yank buffer contains whole lines */
 #define BF_DIRED     0x0100  /* buffer is interactive dired */
 #define BF_UTF8      0x0200  /* buffer charset is UTF-8 */
 #define BF_RAW       0x0400  /* buffer charset is raw (no charset translation) */
@@ -845,6 +846,10 @@ struct EditState {
     int multi_cursor_len;
     int multi_cursor_cur;
     int multi_cursor_active;
+    int last_yank_start;
+    int last_yank_end;
+    int last_yank_anchor;
+    int last_yank_whole_lines;
 };
 
 /* Ugly patch for saving/restoring window data upon switching buffer */
@@ -1086,6 +1091,8 @@ struct QEmacsState {
     CmdFunc completed_cmd_func;
     uint64_t command_serial;
     EditBuffer *last_cmd_buffer;
+    EditState *last_yank_window;
+    EditBuffer *last_yank_buffer;
     int last_cmd_modified;
     int cmd_start_time;
     /* keyboard macros */
