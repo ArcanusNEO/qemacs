@@ -2605,6 +2605,64 @@ static void do_copy_region_or_line(EditState *s, int n)
     do_whole_line_or_region(s, n, 1);
 }
 
+static EditBuffer *copy_to_temporary_buffer(EditState *s, int start, int end)
+{
+    EditBuffer *b = qe_new_buffer(s->qs, "*copy*", BF_SYSTEM);
+
+    if (b) {
+        eb_set_charset(b, s->b->charset, s->b->eol_type);
+        if (s->b->flags & BF_STYLES)
+            eb_create_style_buffer(b, s->b->flags);
+        eb_insert_buffer_convert(b, 0, s->b, start, end - start);
+    }
+    return b;
+}
+
+static void do_duplicate(EditState *s, int n)
+{
+    EditBuffer *b;
+    int copy_size, end, i, line_mode, start;
+
+    if (n <= 0 || (s->b->flags & BF_READONLY))
+        return;
+    if (s->interactive) {
+        put_error(s, "duplicate is not supported in interactive buffers");
+        return;
+    }
+
+    line_mode = !qe_region_is_active(s);
+    if (line_mode) {
+        start = eb_goto_bol(s->b, s->offset);
+        end = eb_next_line(s->b, start);
+    } else {
+        start = min_offset(s->b->mark, s->offset);
+        end = max_offset(s->b->mark, s->offset);
+    }
+    b = copy_to_temporary_buffer(s, start, end);
+    if (!b)
+        return;
+    if (line_mode)
+        qe_deactivate_region(s);
+
+    s->b->last_log = LOGOP_FREE;
+    if (line_mode && end == s->b->total_size) {
+        if (end == start) {
+            eb_insert_char32(b, 0, '\n');
+        } else
+        if (eb_prevc(s->b, end, &i) != '\n') {
+            end += eb_insert_char32(s->b, end, '\n');
+            eb_insert_char32(b, b->total_size, '\n');
+        }
+    }
+    copy_size = b->total_size;
+    for (i = 0; i < n; i++)
+        end += eb_insert_buffer_convert(s->b, end, b, 0, b->total_size);
+    s->offset += copy_size;
+    if (!line_mode)
+        s->b->mark += copy_size;
+    eb_free(&b);
+}
+
 void do_kill_line(EditState *s, int argval)
 {
     int p1, p2, offset1, dir = 1;
@@ -12331,6 +12389,9 @@ static const CmdDef basic_commands[] = {
     CMD2( "copy-region", "M-w",
           "Copy the current region, or whole lines if the region is inactive",
           do_copy_region_or_line, ESi, "p")
+    CMD2( "duplicate-dwim", "",
+          "Duplicate the current region or line",
+          do_duplicate, ESi, "*" "p")
     CMD2( "yank", "C-y",
           "Insert the contents of the current entry in the kill ring",
           do_yank, ES, "*")
