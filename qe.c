@@ -10344,7 +10344,13 @@ static void put_save_message(EditState *s, const char *filename, int nb)
 
 void do_save_buffer(EditState *s)
 {
-    if (qe_check_buffer_file(s->b, CBF_SAVE) == CBF_PROMPT)
+    int status = qe_check_buffer_file(s->b, CBF_SAVE);
+
+    if (status == CBF_OPEN_FAILED) {
+        put_error(s, "Could not compare %s", s->b->filename);
+        return;
+    }
+    if (status == CBF_PROMPT)
         return;
 
     if (!s->b->modified) {
@@ -10494,15 +10500,19 @@ int qe_check_buffer_file(EditBuffer *b, int mode)
             return CBF_OPEN_FAILED;
         for (;;) {
             size1 = fread(buf1, 1, sizeof(buf1), fp);
+            if (ferror(fp)) {
+                fclose(fp);
+                return CBF_OPEN_FAILED;
+            }
             if (size1 == 0) {
-                if (pos == b->total_size) {
-                    // file contents identical
-                    fclose(fp);
-                    b->file_mtime = st.st_mtime;
-                    b->file_size = st.st_size;
-                    put_status(qs->active_window, "File time updated");
-                    return CBF_SAME_CONTENTS;
-                }
+                /* EOF before the end of the buffer is a difference. */
+                if (pos != b->total_size)
+                    break;
+                fclose(fp);
+                b->file_mtime = st.st_mtime;
+                b->file_size = st.st_size;
+                put_status(qs->active_window, "File time updated");
+                return CBF_SAME_CONTENTS;
             }
             size2 = eb_read(b, pos, buf2, size1);
             if (!memcmp(buf1, buf2, size2)) {
