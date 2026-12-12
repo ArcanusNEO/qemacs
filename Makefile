@@ -146,6 +146,10 @@ ifdef CONFIG_DOC
 endif
 TARGET_OBJ := other
 
+# Recursive builds share generated files, host tools and (for qe and xqe)
+# object files. Run one build at a time, retaining parallelism inside it.
+.NOTPARALLEL:
+
 all: $(TARGETS)
 
 # targets that require recursion
@@ -317,6 +321,10 @@ OBJS:= $(addprefix $(OBJS_DIR)/, $(OBJS))
 OBJS+= $(OBJS_DIR)/$(TARGET)_modules.o
 
 all: $(TARGETLIBS) $(TARGET)$(DEBUG_SUFFIX)$(EXE) $(TARGETS)
+
+ifneq (,$(LIBQHTML))
+$(LIBQHTML): | libqhtml
+endif
 
 ifneq (,$(DEBUG_SUFFIX))
 $(TARGET)$(DEBUG_SUFFIX)$(EXE): $(OBJS) $(DEP_LIBS)
