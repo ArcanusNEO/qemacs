@@ -3018,7 +3018,8 @@ static int reload_buffer(EditState *s, EditBuffer *b, int reload)
         ret = -1;
 
     b->file_ignore = 0;
-    b->modified = 0;
+    if (ret >= 0)
+        eb_set_modified(b, 0);
     b->save_log = saved;
 
     if (!f1 && f)
@@ -9603,7 +9604,7 @@ void do_toggle_read_only(EditState *s)
 
 void do_not_modified(EditState *s, int argval)
 {
-    s->b->modified = (argval != NO_ARG);
+    eb_set_modified(s->b, argval != NO_ARG);
 }
 
 static void kill_buffer_confirm_cb(void *opaque, char *reply, CompletionDef *completion)
@@ -10359,8 +10360,9 @@ void do_save_buffer(EditState *s)
 void do_write_file(EditState *s, const char *filename)
 {
     do_set_visited_file_name(s, filename, "n");
-    /* CG: Override bogus behaviour on unmodified buffers */
-    s->b->modified = 1;
+    /* The old save point belongs to the previous file. Until this write
+     * succeeds, undo must not make the new target appear up to date. */
+    eb_set_modified(s->b, 1);
     do_save_buffer(s);
 }
 
@@ -10526,7 +10528,7 @@ int qe_check_buffer_file(EditBuffer *b, int mode)
                     }
                     // should have pos == st.st_size
                     fclose(fp);
-                    b->modified = 0;
+                    eb_set_modified(b, 0);
                     b->file_ignore--;
                     b->save_log = saved;
                     b->file_mtime = st.st_mtime;
