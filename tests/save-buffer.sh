@@ -2,7 +2,7 @@
 # Run from the build directory with: sh tests/save-buffer.sh
 set -eu
 dir=$(mktemp -d "${TMPDIR:-/tmp}/qe-save.XXXXXXXX")
-trap 'rm -rf "$dir"' EXIT
+trap 'chmod u+w "$dir/locked" 2>/dev/null || :; rm -rf "$dir"' EXIT
 file=$dir/test.txt
 
 run_qe() {
@@ -14,6 +14,30 @@ edit() {
     printf test > "$file"
     run_qe "$@"
 }
+
+# Creating either a visited file or a region output obeys the same umask
+# as shell redirection. Saving an existing private file retains its mode.
+(
+    for mask in 077 002 022; do
+        umask "$mask"
+        file=$dir/new-$mask
+        ref=$dir/reference-$mask
+        printf A > "$ref"
+        run_qe +eval 'self_insert_command(65)' +eval 'save_buffer()' \
+               +eval 'mark_whole_buffer()' +eval "write_region(\"$file.region\")"
+        for path in "$file" "$file.region"; do
+            cmp "$ref" "$path"
+            test "$(ls -ld "$path" | cut -c2-10)" = "$(ls -ld "$ref" | cut -c2-10)"
+        done
+    done
+    file=$dir/new-077
+    for backup in 0 1; do
+        run_qe +eval "backup_inhibited = $backup" +eval 'self_insert_command(66)' \
+               +eval 'save_buffer()'
+        test "$(ls -ld "$file" | cut -c2-10)" = 'rw-------'
+    done
+    printf BBA | cmp - "$file"
+)
 
 # Saving an undone state moves the save point without discarding redo.
 edit +eval 'end_of_buffer()' +eval 'self_insert_command(65)' \
@@ -34,6 +58,70 @@ edit +eval 'self_insert_command(65)' +eval 'save_buffer()' +eval 'undo()' \
      +eval 'self_insert_command(67)' +eval 'undo()' +eval 'save_buffer()'
 printf Btest | cmp - "$file"
 
+# A short write must leave the original intact, including below the
+# mmap threshold. Ignore SIGXFSZ so write() reports the failure.
+file=$dir/small.txt
+awk 'BEGIN { for (i = 0; i < 8192; i++) print "abcdefghijklmno" }' > "$file"
+cp "$file" "$dir/expected"
+(
+    trap '' XFSZ
+    ulimit -f 64
+    run_qe +eval 'end_of_buffer()' +eval 'self_insert_command(88)' \
+           +eval 'save_buffer()'
+)
+cmp "$dir/expected" "$file"
+for tmp in "$dir"/.qe-*; do test ! -e "$tmp"; done
+
+# Replace the symlink target, leaving its other hard link alone.
+ln "$file" "$dir/old"
+ln -s small.txt "$dir/link"
+file=$dir/link
+run_qe +eval 'end_of_buffer()' +eval 'self_insert_command(88)' +eval 'save_buffer()'
+test -L "$file"
+cmp "$dir/expected" "$dir/old"
+printf X >> "$dir/expected"
+cmp "$dir/expected" "$file"
+
+# Check metadata where the filesystem and Linux attribute tools support it.
+file=$dir/small.txt
+if test "$(uname -s)" = Linux && command -v getfattr >/dev/null &&
+   setfattr -n user.qe -v test "$file" 2>/dev/null; then
+    run_qe +eval 'self_insert_command(65)' +eval 'save_buffer()'
+    test "$(getfattr --only-values -n user.qe "$file" 2>/dev/null)" = test
+    { printf A; cat "$dir/expected"; } | cmp - "$file"
+fi
+
+# Simulate a second writer while the sibling temp file is being prepared.
+if test "$(uname -s)" = Linux && ldd "${QE:-./qe}" >/dev/null 2>&1; then
+    (
+        ${CC:-cc} -shared -fPIC "$(dirname "$0")/save-race.c" -o "$dir/race.so"
+        file=$(realpath "$dir")/race.txt
+        QE_TEST_TARGET=$file
+        QE_TEST_REPLACEMENT=$file.other
+        export QE_TEST_TARGET QE_TEST_REPLACEMENT
+        printf original > "$file"
+        printf replacement > "$file.other"
+        LD_PRELOAD="$dir/race.so" run_qe +eval 'self_insert_command(65)' +eval 'save_buffer()'
+        printf replacement | cmp - "$file"
+        unset QE_TEST_REPLACEMENT
+        if command -v getfattr >/dev/null && setfattr -n user.qe -v test "$file" 2>/dev/null; then
+            LD_PRELOAD="$dir/race.so" run_qe +eval 'self_insert_command(65)' +eval 'save_buffer()'
+            test "$(getfattr --only-values -n user.qe-added "$file" 2>/dev/null)" = 1
+            printf replacement | cmp - "$file"
+        fi
+        for tmp in "$dir"/.qe-*; do test ! -e "$tmp"; done
+    )
+fi
+
+# Compare against a file with a different timestamp that is a strict
+# prefix of the edited buffer. EOF must prompt, not spin or overwrite.
+printf abc > "$file"
+cp "$file" "$dir/prefix"
+touch -t 200001010000 "$dir/prefix"
+run_qe +eval 'end_of_buffer()' +eval 'self_insert_command(88)' \
+       +eval "set_visited_file_name(\"$dir/prefix\", \"n\")" +eval 'save_buffer()'
+printf abc | cmp - "$dir/prefix"
+
 # Hit the 16 MiB mmap threshold. Both saves must keep the original
 # mapping readable, even though no backup rename precedes the write.
 file=$dir/large.txt
@@ -45,3 +133,69 @@ run_qe +eval 'end_of_buffer()' \
 printf XY >> "$dir/expected"
 cmp "$dir/expected" "$file"
 test ! -e "$file~"
+
+# Directory permissions forbid replacement but allow writing the file.
+# Skip when privileges or the filesystem override the mode bits.
+mkdir "$dir/locked"
+mv "$file" "$dir/locked/large.txt"
+printf test > "$dir/locked/short.txt"
+ln -s locked/short.txt "$dir/short-link"
+printf keep > "$dir/locked/shared.txt"
+ln "$dir/locked/shared.txt" "$dir/alias"
+chmod 0555 "$dir/locked"
+if test ! -w "$dir/locked"; then
+    file=$dir/short-link
+    run_qe +eval 'delete_char(2)' +eval 'save_buffer()'
+    test -L "$file"
+    printf st | cmp - "$file"
+    run_qe +eval 'mark_whole_buffer()' +eval 'kill_region()' +eval 'save_buffer()'
+    cmp /dev/null "$file"
+
+    # In-place writes must not silently change other hard links.
+    file=$dir/locked/shared.txt
+    run_qe +eval 'self_insert_command(65)' +eval 'save_buffer()'
+    printf keep | cmp - "$dir/alias"
+    printf keep | cmp - "$file"
+
+    # Shifting the whole mapping exposes reads from already overwritten
+    # pages. A second save must still see the original buffer contents.
+    file=$dir/locked/large.txt
+    run_qe +eval 'self_insert_command(65)' +eval 'save_buffer()' \
+           +eval 'self_insert_command(66)' +eval 'save_buffer()'
+    { printf AB; cat "$dir/expected"; } | cmp - "$file"
+
+    # Truncate the mapped file from another buffer, then read every page.
+    printf new > "$dir/source.txt"
+    run_qe +eval "find_file(\"$dir/source.txt\")" +eval 'mark_whole_buffer()' \
+           +eval "write_region(\"$file\")" +eval 'switch_to_buffer("large.txt")' \
+           +eval 'mark_whole_buffer()' +eval "write_region(\"$dir/snapshot\")"
+    printf new | cmp - "$file"
+    { printf AB; cat "$dir/expected"; } | cmp - "$dir/snapshot"
+
+    file=$dir/readonly.txt
+    printf keep > "$file"
+    chmod 0444 "$file"
+    run_qe +eval 'toggle_read_only()' +eval 'self_insert_command(65)' \
+           +eval 'save_buffer()'
+    printf keep | cmp - "$file"
+fi
+
+# With a writable directory but a different owner, fchown fails. Check
+# both the saved data and the identity of the original file.
+if test "$(id -u)" = 0 && command -v setpriv >/dev/null &&
+   setpriv --reuid=1000 --regid=1000 --clear-groups test -x "${QE:-./qe}"; then
+    chmod 0711 "$dir"
+    mkdir "$dir/other"
+    file=$dir/other/test.txt
+    printf test > "$file"
+    chown 65534:65534 "$file"
+    chmod 0666 "$file"
+    chown 1000:1000 "$dir/other"
+    before=$(stat -c '%i:%u:%g:%a' "$file")
+    setpriv --reuid=1000 --regid=1000 --clear-groups "${QE:-./qe}" \
+        -q -nw -c utf-8 "$file" +eval 'self_insert_command(65)' \
+        +eval 'save_buffer()' +eval 'exit_qemacs(1)' </dev/null >/dev/null
+    printf Atest | cmp - "$file"
+    test "$before" = "$(stat -c '%i:%u:%g:%a' "$file")"
+    for tmp in "$dir/other"/.qe-*; do test ! -e "$tmp"; done
+fi
