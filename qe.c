@@ -3016,7 +3016,8 @@ static int reload_buffer(EditState *s, EditBuffer *b, int reload)
         ret = -1;
 
     b->file_ignore = 0;
-    b->modified = 0;
+    if (ret >= 0)
+        eb_set_modified(b, 0);
     b->save_log = saved;
 
     if (!f1 && f)
@@ -9601,7 +9602,7 @@ void do_toggle_read_only(EditState *s)
 
 void do_not_modified(EditState *s, int argval)
 {
-    s->b->modified = (argval != NO_ARG);
+    eb_set_modified(s->b, argval != NO_ARG);
 }
 
 static void kill_buffer_confirm_cb(void *opaque, char *reply, CompletionDef *completion)
@@ -10524,7 +10525,7 @@ int qe_check_buffer_file(EditBuffer *b, int mode)
                     }
                     // should have pos == st.st_size
                     fclose(fp);
-                    b->modified = 0;
+                    eb_set_modified(b, 0);
                     b->file_ignore--;
                     b->save_log = saved;
                     b->file_mtime = st.st_mtime;

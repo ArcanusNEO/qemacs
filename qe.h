@@ -437,6 +437,7 @@ struct EditBuffer {
     /* undo system */
     int save_log;    /* if true, each buffer operation is logged */
     int log_new_index, log_current;
+    int log_saved_index; /* end of the saved prefix, or -1 if unreachable */
     uint64_t change_count, undo_change_count;
     enum LogOperation last_log;
     int last_log_char;
@@ -520,6 +521,7 @@ int eb_insert(EditBuffer *b, int offset, const void *buf, int size);
 int eb_delete(EditBuffer *b, int offset, int size);
 int eb_replace(EditBuffer *b, int offset, int size, const void *buf, int size1);
 void eb_free_log_buffer(EditBuffer *b);
+void eb_set_modified(EditBuffer *b, int modified);
 void eb_set_charset(EditBuffer *b, QECharset *charset, EOLType eol_type);
 qe__attr_nonnull((1,3))
 char32_t eb_nextc(EditBuffer *b, int offset, int *next_ptr);
