@@ -39,11 +39,9 @@ printf Btest | cmp - "$file"
 file=$dir/large.txt
 awk 'BEGIN { for (i = 0; i < 1048576; i++) print "abcdefghijklmno" }' > "$file"
 cp "$file" "$dir/expected"
-# A directory at the backup path prevents even the tiny build (which
-# lacks the backup-inhibited variable) from moving the file aside.
-mkdir "$file~"
 run_qe +eval 'end_of_buffer()' \
        +eval 'self_insert_command(88)' +eval 'save_buffer()' \
        +eval 'self_insert_command(89)' +eval 'save_buffer()'
 printf XY >> "$dir/expected"
 cmp "$dir/expected" "$file"
+test ! -e "$file~"
