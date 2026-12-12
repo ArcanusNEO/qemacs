@@ -13360,6 +13360,7 @@ static int qe_init(QEmacsState *qs, int argc, char **argv)
     qs->column_number_mode = 1;
     qs->shell_mode_auto_interactive = 1;
     qs->shell_command_other_window = 1;
+    qs->backup_inhibited = 1;
 
     qs->default_tab_width = DEFAULT_TAB_WIDTH;
     qs->default_indent_width = DEFAULT_INDENT_WIDTH;

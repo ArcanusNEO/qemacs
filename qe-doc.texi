@@ -330,6 +330,13 @@ wrap mode, windows at least three quarters of the screen width wrap long
 lines at the window edge. Narrower windows truncate them. Use
 @code{word-wrap} to wrap at word boundaries instead.
 
+Backup files are disabled by default. On POSIX systems, saving an existing
+regular file without a backup writes a temporary file in the same directory
+and replaces the target after a successful write. This follows symbolic
+links but leaves other hard links pointing to the old contents.
+The replacement keeps the owner, group and access permissions. On Linux,
+it also keeps user extended attributes and the file's access control list.
+
 The @code{default-tab-width}, @code{default-fill-column},
 @code{default-indent-width}, and @code{default-indent-tabs-mode} variables
 also update existing buffers, windows, and saved window states that still
