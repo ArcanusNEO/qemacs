@@ -2467,11 +2467,12 @@ static int raw_buffer_write(EditBuffer *b, int start, int end, int fd)
     return written;
 }
 
-#ifdef CONFIG_MMAP
-/* Truncating the source file would invalidate pages still used by the
- * buffer. Replace the target in its own directory, following symlinks. */
-static int raw_buffer_save_mapped(EditBuffer *b, int start, int end,
-                                  const char *filename, const struct stat *st)
+#if !defined(CONFIG_WIN32) && !defined(CONFIG_ATARI)
+/* Never truncate an existing regular file: a short write would lose
+ * the original, and truncating mapped pages can also cause SIGBUS.
+ * Follow symlinks but replace only the selected hard link. */
+static int raw_buffer_replace(EditBuffer *b, int start, int end,
+                              const char *filename, const struct stat *st)
 {
     char tmp[MAX_FILENAME_SIZE];
     char *target;
@@ -2512,18 +2513,17 @@ static int raw_buffer_save(EditBuffer *b, int start, int end,
 {
     int fd, ret, flags = O_WRONLY | O_CREAT | O_TRUNC;
 
-#ifdef CONFIG_MMAP
-    if (b->map_address) {
-        struct stat st;
+#if !defined(CONFIG_WIN32) && !defined(CONFIG_ATARI)
+    struct stat st;
 
-        if (stat(filename, &st) == 0) {
-            if (S_ISREG(st.st_mode))
-                return raw_buffer_save_mapped(b, start, end, filename, &st);
-        } else {
-            if (errno != ENOENT)
-                return -1;
-            flags = O_WRONLY | O_CREAT | O_EXCL;
-        }
+    if (stat(filename, &st) == 0) {
+        if (S_ISREG(st.st_mode))
+            return raw_buffer_replace(b, start, end, filename, &st);
+        flags = O_WRONLY;
+    } else {
+        if (errno != ENOENT)
+            return -1;
+        flags = O_WRONLY | O_CREAT | O_EXCL;
     }
 #endif
     fd = open(filename, flags, 0644);
@@ -2531,7 +2531,9 @@ static int raw_buffer_save(EditBuffer *b, int start, int end,
         return -1;
     ret = raw_buffer_write(b, start, end, fd);
     if (close(fd) < 0)
-        return -1;
+        ret = -1;
+    if (ret < 0 && (flags & O_EXCL))
+        unlink(filename);
     return ret;
 }
 
@@ -3308,7 +3310,7 @@ int eb_write_buffer(EditBuffer *b, int start, int end, const char *filename)
  */
 int eb_save_buffer(EditBuffer *b)
 {
-    int ret, st_mode;
+    int ret, st_mode, backed_up = 0;
     char buf1[MAX_FILENAME_SIZE];
     const char *filename;
     struct stat st;
@@ -3326,15 +3328,17 @@ int eb_save_buffer(EditBuffer *b)
     &&  strlen(filename) < MAX_FILENAME_SIZE - 1) {
         /* backup old file if present */
         if (snprintf(buf1, sizeof(buf1), "%s~", filename) < ssizeof(buf1)) {
-            // should check error code
-            rename(filename, buf1);
+            backed_up = !rename(filename, buf1);
         }
     }
 
     /* CG: should pass st_mode to buffer_save */
     ret = b->data_type->buffer_save(b, 0, b->total_size, filename);
-    if (ret < 0)
+    if (ret < 0) {
+        if (backed_up)
+            rename(buf1, filename);
         return ret;
+    }
 
 #ifndef CONFIG_WIN32
     /* set correct file st_mode to old file permissions */
