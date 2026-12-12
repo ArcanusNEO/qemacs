@@ -1226,6 +1226,12 @@ static int qe_cfg_call(QEmacsDataSource *ds, QEValue *sp, const CmdDef *d) {
         switch (args_type[i] & CMD_ARG_TYPE_MASK) {
         case CMD_ARG_INT:
             qe_cfg_tonum(ds, sp); // XXX: should complain about type mismatch?
+            /* INT_MIN is reserved for NO_ARG and cannot be negated. */
+            if (sp->u.value <= INT_MIN || sp->u.value > INT_MAX) {
+                qe_cfg_error(ds, "argument out of range for %s", d->name);
+                qe_cfg_free_args(ds, i, args, args_type);
+                return -1;
+            }
             args[i].n = sp->u.value;
             if (args_type[i] == (CMD_ARG_INT | CMD_ARG_NEG_ARGVAL))
                 args[i].n *= -1;
