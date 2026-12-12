@@ -688,6 +688,7 @@ void eb_free_log_buffer(EditBuffer *b)
     eb_free(&b->log_buffer);
     b->log_new_index = 0;
     b->log_current = 0;
+    b->undo_change_count = b->change_count;
     b->nb_logs = 0;
     b->last_log = LOGOP_FREE;
 }
@@ -1215,6 +1216,20 @@ static int eb_log_read_record(EditBuffer *b, int index, int limit,
     return 0;
 }
 
+static int eb_log_count_records(EditBuffer *b, int start, int end)
+{
+    LogBuffer lb;
+    int count = 0, next;
+
+    while (start < end) {
+        if (eb_log_read_record(b, start, end, &lb, &next) < 0)
+            return -1;
+        start = next;
+        count++;
+    }
+    return start == end ? count : -1;
+}
+
 static int eb_log_read_previous(EditBuffer *b, int end,
                                 LogBuffer *lb, int *index_ptr)
 {
@@ -1230,6 +1245,25 @@ static int eb_log_read_previous(EditBuffer *b, int end,
     if (eb_log_read_record(b, index, end, lb, &next) < 0 || next != end)
         return -1;
     *index_ptr = index;
+    return 0;
+}
+
+static int eb_log_truncate_redo(EditBuffer *b)
+{
+    int removed, truncate_index;
+
+    if (!b->log_current)
+        return 0;
+    truncate_index = b->log_current - 1;
+    removed = eb_log_count_records(b, truncate_index, b->log_new_index);
+    if (removed < 0)
+        return -1;
+    eb_delete(b->log_buffer, truncate_index,
+              b->log_new_index - truncate_index);
+    b->log_new_index = truncate_index;
+    b->log_current = 0;
+    b->nb_logs -= removed;
+    b->last_log = LOGOP_FREE;
     return 0;
 }
 
@@ -1271,11 +1305,18 @@ static void eb_addlog_flags(EditBuffer *b, enum LogOperation op,
             return;
         b->log_new_index = 0;
         b->log_current = 0;
+        b->undo_change_count = b->change_count;
         b->last_log = 0;
         b->last_log_char = 0;
         b->nb_logs = 0;
     }
 
+    if (b->log_current && !(flags & EB_LOG_FLAG_UNDO)) {
+        if (eb_log_truncate_redo(b) < 0) {
+            eb_free_log_buffer(b);
+            return;
+        }
+    }
     /* XXX: better test to limit size */
     /* Undo inverses must not evict records needed by redo, so they may
      * briefly grow the log beyond NB_LOGS_MAX. */
@@ -1366,10 +1407,12 @@ void do_undo(EditState *s)
     qe_deactivate_region(s);
     s->multi_cursor_active = 0;
 
-    /* Should actually keep undo state current until new logs are added */
-    if (qs->last_cmd_func != (CmdFunc)do_undo
-    &&  qs->last_cmd_func != (CmdFunc)do_redo) {
-        b->log_current = 0;
+    if (b->log_current && b->change_count != b->undo_change_count) {
+        if (eb_log_truncate_redo(b) < 0) {
+            eb_free_log_buffer(b);
+            put_error(s, "Malformed undo information");
+            return;
+        }
     }
 
     if (b->log_current == 0) {
@@ -1390,7 +1433,8 @@ void do_undo(EditState *s)
         qe_register_transient_binding(qs, "redo", "r");
     }
 
-    if (eb_log_read_previous(b, log_end, &lb, &log_index) < 0) {
+    if (eb_log_read_previous(b, log_end, &lb, &log_index) < 0
+    ||  (lb.flags & EB_LOG_FLAG_UNDO)) {
         eb_free_log_buffer(b);
         put_error(s, "Malformed undo information");
         return;
@@ -1440,6 +1484,7 @@ void do_undo(EditState *s)
     }
 
     b->modified = lb.was_modified;
+    b->undo_change_count = b->change_count;
 }
 
 void do_redo(EditState *s)
@@ -1464,10 +1509,12 @@ void do_redo(EditState *s)
     /* deactivate region hilite */
     qe_deactivate_region(s);
 
-    /* Should actually keep undo state current until new logs are added */
-    if (s->qs->last_cmd_func != (CmdFunc)do_undo
-    &&  s->qs->last_cmd_func != (CmdFunc)do_redo) {
-        b->log_current = 0;
+    if (b->log_current && b->change_count != b->undo_change_count) {
+        if (eb_log_truncate_redo(b) < 0) {
+            eb_free_log_buffer(b);
+            put_error(s, "Malformed undo information");
+            return;
+        }
     }
 
     if (!b->log_current || !b->log_new_index) {
@@ -1481,7 +1528,7 @@ void do_redo(EditState *s)
     if (eb_log_read_record(b, log_index, b->log_new_index, &lb, &next) < 0
     ||  eb_log_read_previous(b, b->log_new_index,
                              &inverse, &inverse_index) < 0
-    ||  next > inverse_index
+    ||  (lb.flags & EB_LOG_FLAG_UNDO) || next > inverse_index
     ||  !(inverse.flags & EB_LOG_FLAG_UNDO)
     ||  inverse.offset != lb.offset || inverse.size != lb.size
     ||  (lb.op == LOGOP_WRITE && inverse.op != LOGOP_WRITE)
@@ -1548,6 +1595,7 @@ void do_redo(EditState *s)
         /* redone everything */
         b->log_current = 0;
     }
+    b->undo_change_count = b->change_count;
 }
 
 /************************************************************/
@@ -2267,8 +2315,10 @@ static int raw_buffer_load(EditBuffer *b, FILE *f)
 
 #ifdef CONFIG_MMAP
     if (st.st_size >= b->qs->mmap_threshold) {
-        if (!eb_mmap_buffer(b, b->filename))
+        if (!eb_mmap_buffer(b, b->filename)) {
+            eb_addlog(b, LOGOP_INSERT, 0, b->total_size);
             return 0;
+        }
     }
 #endif
     if (st.st_size <= b->qs->max_load_size) {
@@ -3130,9 +3180,10 @@ int eb_save_buffer(EditBuffer *b)
         b->file_mtime = st.st_mtime;
         b->file_size = st.st_size;
     }
-    /* reset log */
-    /* CG: should not do this! */
-    //eb_free_log_buffer(b);
+    /* Redo records refer to the previous on-disk state. */
+    if (eb_log_truncate_redo(b) < 0)
+        eb_free_log_buffer(b);
+    b->last_log = LOGOP_FREE;
     b->modified = 0;
     return ret;
 }
