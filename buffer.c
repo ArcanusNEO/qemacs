@@ -49,6 +49,7 @@ typedef struct LogBuffer {
 
 static void eb_addlog_flags(EditBuffer *b, enum LogOperation op,
                             int offset, int size, unsigned int flags);
+static void eb_log_free_snapshot(EditBuffer *b);
 
 static void eb_addlog(EditBuffer *b, enum LogOperation op, int offset, int size)
 {
@@ -698,14 +699,17 @@ void eb_set_modified(EditBuffer *b, int modified)
 /* flush the log */
 void eb_free_log_buffer(EditBuffer *b)
 {
+    eb_log_free_snapshot(b);
     // FIXME: what if log buffer is shown in a window?
     eb_free(&b->log_buffer);
     b->log_new_index = 0;
     b->log_current = 0;
     b->log_saved_index = b->modified ? -1 : 0;
+    b->log_history_min_index = 0;
     b->undo_change_count = b->change_count;
     b->nb_logs = 0;
     b->last_log = LOGOP_FREE;
+    b->log_revision++;
 }
 
 /* rename a buffer: modify name to ensure uniqueness */
@@ -1279,9 +1283,78 @@ static int eb_log_truncate_redo(EditBuffer *b)
     b->log_current = 0;
     if (b->log_saved_index > truncate_index)
         b->log_saved_index = -1;
+    b->log_history_min_index = min_int(b->log_history_min_index,
+                                       truncate_index);
     b->nb_logs -= removed;
     b->last_log = LOGOP_FREE;
+    b->log_revision++;
     return 0;
+}
+
+#define MAX_CHANGE_HISTORY_ENTRIES  4096
+
+static void eb_log_free_snapshot(EditBuffer *b)
+{
+    if (b->log_snapshot) {
+        qe_free(&b->log_snapshot->entries);
+        qe_free(&b->log_snapshot);
+    }
+}
+
+enum EditBufferLogResult eb_log_get_snapshot(EditBuffer *b,
+                                             const EditBufferLogSnapshot **sp)
+{
+    EditBufferLogSnapshot *snap;
+    LogBuffer lb;
+    int count = 0, index = 0, keep, skip, offset, next;
+    int applied_limit = eb_log_applied_end(b);
+
+    *sp = NULL;
+    if (b->log_snapshot && b->log_snapshot->revision == b->log_revision) {
+        *sp = b->log_snapshot;
+        return EB_LOG_OK;
+    }
+    eb_log_free_snapshot(b);
+
+    for (offset = 0; offset < b->log_new_index; offset = next) {
+        if (eb_log_read_record(b, offset, b->log_new_index, &lb, &next) < 0)
+            return EB_LOG_MALFORMED;
+        if (next > b->log_history_min_index && offset < applied_limit
+        &&  !(lb.flags & EB_LOG_FLAG_UNDO))
+            count++;
+    }
+
+    snap = b->log_snapshot = qe_mallocz(EditBufferLogSnapshot);
+    if (!snap)
+        return EB_LOG_OOM;
+    keep = min_int(count, MAX_CHANGE_HISTORY_ENTRIES);
+    if (keep && !(snap->entries = qe_malloc_array(EditBufferLogEntry, keep))) {
+        eb_log_free_snapshot(b);
+        return EB_LOG_OOM;
+    }
+    skip = count - keep;
+    for (offset = 0; offset < b->log_new_index; offset = next) {
+        if (eb_log_read_record(b, offset, b->log_new_index, &lb, &next) < 0) {
+            eb_log_free_snapshot(b);
+            return EB_LOG_MALFORMED;
+        }
+        if (next <= b->log_history_min_index || offset >= applied_limit
+        ||  (lb.flags & EB_LOG_FLAG_UNDO))
+            continue;
+        if (skip) {
+            skip--;
+            continue;
+        }
+        snap->entries[index].op = lb.op;
+        snap->entries[index].offset = lb.offset;
+        snap->entries[index].size = lb.size;
+        index++;
+    }
+    snap->count = index;
+    snap->truncated = count > keep;
+    snap->revision = b->log_revision;
+    *sp = snap;
+    return EB_LOG_OK;
 }
 
 static void eb_addlog_flags(EditBuffer *b, enum LogOperation op,
@@ -1309,7 +1382,9 @@ static void eb_addlog_flags(EditBuffer *b, enum LogOperation op,
     if (!(b->save_log & SAVELOG_ENABLED)) {
         if (b->log_buffer && !(flags & EB_LOG_FLAG_UNDO)) {
             b->log_saved_index = -1;
+            b->log_history_min_index = eb_log_applied_end(b);
             b->last_log = LOGOP_FREE;
+            b->log_revision++;
         }
         return;
     }
@@ -1328,10 +1403,12 @@ static void eb_addlog_flags(EditBuffer *b, enum LogOperation op,
         b->log_new_index = 0;
         b->log_current = 0;
         b->log_saved_index = was_modified ? -1 : 0;
+        b->log_history_min_index = 0;
         b->undo_change_count = b->change_count;
         b->last_log = 0;
         b->last_log_char = 0;
         b->nb_logs = 0;
+        b->log_revision++;
     }
 
     if (b->log_current && !(flags & EB_LOG_FLAG_UNDO)) {
@@ -1354,9 +1431,11 @@ static void eb_addlog_flags(EditBuffer *b, enum LogOperation op,
         b->log_new_index -= len;
         b->log_saved_index = b->log_saved_index < len
             ? -1 : b->log_saved_index - len;
+        b->log_history_min_index = max_int(0, b->log_history_min_index - len);
         if (b->log_current > 1)
             b->log_current -= len;
         b->nb_logs--;
+        b->log_revision++;
     }
 
     /* If inserting, try and coalesce log record with previous */
@@ -1372,6 +1451,7 @@ static void eb_addlog_flags(EditBuffer *b, enum LogOperation op,
     &&  lb.offset + lb.size == offset) {
         lb.size += size;
         eb_write(b->log_buffer, b->log_new_index - sizeof(lb) - sizeof(int), &lb, sizeof(lb));
+        b->log_revision++;
         return;
     }
 
@@ -1405,6 +1485,7 @@ static void eb_addlog_flags(EditBuffer *b, enum LogOperation op,
     b->log_new_index += sizeof(int);
 
     b->nb_logs++;
+    b->log_revision++;
 }
 
 void do_undo(EditState *s)
@@ -1608,6 +1689,7 @@ void do_redo(EditState *s)
               b->log_new_index - inverse_index);
     b->log_new_index = inverse_index;
     b->nb_logs--;
+    b->log_revision++;
 
     if (b->log_current >= inverse_index + 1) {
         /* redone everything */

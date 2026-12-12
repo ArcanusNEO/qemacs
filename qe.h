@@ -438,11 +438,14 @@ struct EditBuffer {
     int save_log;    /* if true, each buffer operation is logged */
     int log_new_index, log_current;
     int log_saved_index; /* end of the saved prefix, or -1 if unreachable */
-    uint64_t change_count, undo_change_count;
+    /* Oldest history projectable across unlogged edits. */
+    int log_history_min_index;
+    uint64_t change_count, undo_change_count, log_revision;
     enum LogOperation last_log;
     int last_log_char;
     int nb_logs;
     EditBuffer *log_buffer;
+    OWNED struct EditBufferLogSnapshot *log_snapshot;
 
     /* style system */
     EditBuffer *b_styles;
@@ -500,6 +503,25 @@ struct EditBuffer {
      */
 };
 
+typedef struct EditBufferLogEntry {
+    enum LogOperation op;
+    int offset;
+    int size;
+} EditBufferLogEntry;
+
+typedef struct EditBufferLogSnapshot {
+    uint64_t revision;
+    int count;
+    int truncated;  /* older applied entries were dropped */
+    OWNED EditBufferLogEntry *entries;
+} EditBufferLogSnapshot;
+
+enum EditBufferLogResult {
+    EB_LOG_OOM = -2,
+    EB_LOG_MALFORMED = -1,
+    EB_LOG_OK = 0,
+};
+
 void qe_trace_bytes(QEmacsState *qs, const void *buf, int size, int state);
 void qe_trace_debug(QEmacsState *qs, const char *fmt, ...) qe__attr_printf(2,3);
 void qe_data_init(QEmacsState *qs);
@@ -522,6 +544,10 @@ int eb_delete(EditBuffer *b, int offset, int size);
 int eb_replace(EditBuffer *b, int offset, int size, const void *buf, int size1);
 void eb_free_log_buffer(EditBuffer *b);
 void eb_set_modified(EditBuffer *b, int modified);
+/* Buffer-owned applied history, valid until the next log mutation. */
+enum EditBufferLogResult eb_log_get_snapshot(EditBuffer *b,
+                                             const EditBufferLogSnapshot **sp);
+
 void eb_set_charset(EditBuffer *b, QECharset *charset, EOLType eol_type);
 qe__attr_nonnull((1,3))
 char32_t eb_nextc(EditBuffer *b, int offset, int *next_ptr);
