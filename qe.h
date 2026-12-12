@@ -437,7 +437,7 @@ struct EditBuffer {
     /* undo system */
     int save_log;    /* if true, each buffer operation is logged */
     int log_new_index, log_current;
-    uint64_t change_count;
+    uint64_t change_count, undo_change_count;
     enum LogOperation last_log;
     int last_log_char;
     int nb_logs;
