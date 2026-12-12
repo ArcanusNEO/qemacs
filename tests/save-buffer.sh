@@ -6,8 +6,11 @@ trap 'rm -rf "$dir"' EXIT
 file=$dir/test.txt
 
 run_qe() {
-    "${QE:-./qe}" -q -nw -c utf-8 "$file" "$@" \
-        +eval 'exit_qemacs(1)' </dev/null >/dev/null
+    set -- "${QE:-./qe}" -q -nw -c utf-8 "$file" "$@" +eval 'exit_qemacs(1)'
+    if command -v timeout >/dev/null; then
+        set -- timeout 30 "$@"
+    fi
+    "$@" </dev/null >/dev/null
 }
 
 edit() {

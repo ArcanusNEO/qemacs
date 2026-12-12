@@ -1,0 +1,83 @@
+#!/bin/sh
+# Exercise editor commands through the same +eval interface as config files.
+set -eu
+dir=$(mktemp -d "${TMPDIR:-/tmp}/qe-edit.XXXXXXXX")
+trap 'rm -rf "$dir"' EXIT
+
+check() {
+    file=$dir/$1
+    printf '%b' "$2" > "$file"
+    printf '%b' "$3" > "$dir/expected"
+    shift 3
+    "$QE" -q -nw -c utf-8 "$file" "$@" +eval 'save_buffer()' \
+        +eval 'exit_qemacs(1)' </dev/null >/dev/null
+    diff -u "$dir/expected" "$file"
+}
+
+# Keep the original column, but select only the inserted whole line.
+check column.txt 'copy\noriginal\n' 'copy\ncopy\noriXginal\n' \
+    +eval 'copy_region()' +eval 'next_line()' +eval 'forward_char(3)' \
+    +eval 'yank()' +eval 'self_insert_command(88)'
+check exchange.txt 'copy\noriginal\n' 'copy\noriginal\n' \
+    +eval 'copy_region()' +eval 'next_line()' +eval 'forward_char(3)' \
+    +eval 'yank()' +eval 'exchange_point_and_mark()' +eval 'kill_region()'
+check pop.txt 'one\ntwo\noriginal\n' 'one\ntwo\none\noriXginal\n' \
+    +eval 'copy_region()' +eval 'next_line()' +eval 'copy_region()' \
+    +eval 'next_line()' +eval 'forward_char(3)' +eval 'yank()' \
+    +eval 'yank_pop()' +eval 'self_insert_command(88)'
+check region.txt 'abc' 'abcab' \
+    +eval 'set_mark_command()' +eval 'forward_char(2)' +eval 'copy_region()' \
+    +eval 'end_of_buffer()' +eval 'yank()'
+
+# Mark the navigated position with X. Edits eight positions apart merge
+# on both sides of the newer edit; nine positions apart they stay distinct.
+changes() {
+    check "$1" 0123456789abcdef "$2" \
+        +eval "forward_char($3)" +eval 'self_insert_command(65)' \
+        +eval "$4" +eval 'self_insert_command(66)' +eval 'end_of_buffer()' \
+        +eval 'goto_last_change()' +eval 'goto_last_change()' \
+        +eval 'self_insert_command(88)'
+}
+changes left8.txt  A01234567BX89abcdef 0 'forward_char(8)'
+changes left9.txt  AX012345678B9abcdef 0 'forward_char(9)'
+changes right8.txt BX0123456A789abcdef 7 'beginning_of_buffer()'
+changes right9.txt B01234567AX89abcdef 8 'beginning_of_buffer()'
+check reverse.txt '0123456789' 'A0123456789BX' \
+    +eval 'self_insert_command(65)' +eval 'end_of_buffer()' \
+    +eval 'self_insert_command(66)' +eval 'undo()' +eval 'redo()' \
+    +eval 'beginning_of_buffer()' +eval 'goto_last_change()' \
+    +eval 'goto_last_change()' +eval 'goto_last_change_reverse()' \
+    +eval 'self_insert_command(88)'
+
+# Push the first edit beyond the 4096-entry snapshot. Load in batches
+# below the script size limit. Only the most recent location is visible.
+awk 'BEGIN { for (i = 0; i < 512; i++) print "beginning_of_buffer()\nself_insert_command(66)" }' > "$dir/batch"
+tail_text=$(awk 'BEGIN { for (i = 1; i < 4096; i++) printf "B" }')
+check truncated.txt 0123456789 "BX${tail_text}0123456789A" \
+    +eval 'end_of_buffer()' +eval 'self_insert_command(65)' \
+    +load "$dir/batch" +load "$dir/batch" +load "$dir/batch" +load "$dir/batch" \
+    +load "$dir/batch" +load "$dir/batch" +load "$dir/batch" +load "$dir/batch" \
+    +eval 'end_of_buffer()' +eval 'goto_last_change()' +eval 'goto_last_change()' \
+    +eval 'self_insert_command(88)'
+
+# 2^32 + 4 would set a valid width if narrowed before validation.
+check overflow.txt abc '   abc' \
+    +eval 'set_indent_width(3)' +eval 'set_indent_width(4294967300)' \
+    +eval 'tabulate()'
+check local.txt abc '  abc' \
+    +eval 'set_indent_width(2)' +eval 'default_indent_width = 5' +eval 'tabulate()'
+check windows.txt abc '        abc' \
+    +eval 'split_window_below()' +eval 'set_indent_width(3)' \
+    +eval 'default_indent_width = 5' +eval 'tabulate()' \
+    +eval 'other_window()' +eval 'beginning_of_buffer()' +eval 'tabulate()'
+
+if test "$1" = qe && test "$2" = yes; then
+    check modes.txt abc 25abc \
+        +eval 'default_indent_width = 5' +eval 'set_mode("Bazel")' \
+        +eval 'self_insert_command(indent_width + 48)' +eval 'set_mode("Text")' \
+        +eval 'self_insert_command(indent_width + 48)'
+    check arrays.c 'int a[] =\n{\n1,\n2,\n};\n' \
+        'int a[] =\n  {\n    1,\n    2,\n  };\n' +eval 'indent_buffer()'
+    check blocks.cpp 'void f()\n{\nif (x)\n{\nf();\n}\n}\n' \
+        'void f()\n{\n  if (x)\n    {\n      f();\n    }\n}\n' +eval 'indent_buffer()'
+fi
