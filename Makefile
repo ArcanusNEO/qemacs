@@ -679,9 +679,15 @@ rebuild:
 TAGS: force
 	etags *.[ch]
 
-# autotest target
-test:
-	$(MAKE) -w -C tests test
+# Run the command-line regressions on each configured terminal build.
+.PHONY: test
+test: $(filter qe tqe,$(TARGETS))
+	@set -e; for editor in $^; do \
+	    echo "Testing $$editor"; \
+	    export QE="./$$editor$(EXE)"; \
+	    sh tests/save-buffer.sh; \
+	    sh tests/editing.sh "$$editor" "$(CONFIG_ALL_MODES)"; \
+	done
 
 colortest:
 	tests/16colors.pl

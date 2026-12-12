@@ -58,6 +58,9 @@ available options by typing `./configure --help`.
 
 * Type `make` to compile qemacs and its associated tools.
 
+* Type `make test` to run the save and editing regressions for the
+configured terminal builds.
+
 * Type `make install` as root to install it in **/usr/local**.
 
 ## QEmacs Documentation
