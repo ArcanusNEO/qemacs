@@ -704,6 +704,12 @@ C-x C-d                 : dired
 line of the configuration file is a QEmacs command with a C like syntax
 (&rsquo;-&rsquo; in command name can be replaced by &rsquo;_&rsquo;).
 </p>
+<p>By default, tabs and indentation are 2 columns wide. Indentation uses
+spaces, and C-like modes use GNU-style brace indentation. In automatic
+wrap mode, windows at least three quarters of the screen width wrap long
+lines at the window edge. Narrower windows truncate them. Use
+<code>word-wrap</code> to wrap at word boundaries instead.
+</p>
 <p>The <code>default-tab-width</code>, <code>default-fill-column</code>,
 <code>default-indent-width</code>, and <code>default-indent-tabs-mode</code> variables
 also update existing buffers, windows, and saved window states that still
