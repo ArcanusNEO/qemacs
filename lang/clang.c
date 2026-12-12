@@ -1071,7 +1071,7 @@ void c_indent_line(EditState *s, int offset0)
     QEColorizeContext cp[1];
     int offset, offset1, offsetl, pos, line_num, col_num;
     int i, eoi_found, len, pos1, lpos, style, line_num1, state;
-    int off, found_comma, has_else;
+    int off, found_assignment, found_comma, has_else, block_keyword;
     int previous_decl_prefix, decl_prefix_indent;
     int decl_prefix_chain, flavor;
     char32_t c;
@@ -1092,7 +1092,7 @@ void c_indent_line(EditState *s, int offset0)
     lpos = -1; /* position of the last instruction start */
     offsetl = offset;
     eoi_found = 0;
-    found_comma = has_else = 0;
+    found_assignment = found_comma = has_else = block_keyword = 0;
     previous_decl_prefix = 0;
     decl_prefix_indent = -1;
     decl_prefix_chain = 0;
@@ -1175,6 +1175,10 @@ void c_indent_line(EditState *s, int offset0)
                     }
                     *q = '\0';
 
+                    if (strfind("if|for|while|do|switch|foreach|else|try|catch|"
+                                "finally|synchronized",
+                                kbuf))
+                        block_keyword = 1;
                     if (!eoi_found && strfind("if|for|while|do|switch|foreach", kbuf)) {
                         pos = pos1 + s->indent_width;
                         goto end_parse;
@@ -1195,12 +1199,7 @@ void c_indent_line(EditState *s, int offset0)
                 case '{':
                     if (stack_ptr == 0) {
                         /* start of a block: check if object definition or code block */
-                        if (found_comma) {
-                            pos = pos1;
-                            eoi_found = 1;
-                            goto end_parse;
-                        }
-                        if (lpos == -1) {
+                        if (found_comma || lpos == -1) {
                             pos = pos1 + s->indent_width;
                             eoi_found = 1;
                             goto end_parse;
@@ -1249,12 +1248,10 @@ void c_indent_line(EditState *s, int offset0)
                         found_comma = 1;
                     }
                     break;
-                //case '=':
-                    // if (p[1] == ' ' && !eoi_found && stack_ptr == 0) {
-                    //    pos = find_pos(s, buf, p - buf) + 2;
-                    //    goto end_parse;
-                    //}
-                    //break;
+                case '=':
+                    if (stack_ptr == 0 && !eoi_found)
+                        found_assignment = 1;
+                    break;
                 case ';':
                     /* level test needed for 'for(;;)' */
                     if (stack_ptr == 0) {
@@ -1379,13 +1376,9 @@ void c_indent_line(EditState *s, int offset0)
 #endif
             break;
         }
-        if (c == '{') {
-            if (pos == s->indent_width && !eoi_found) {
-                pos = 0;
-                break;
-            }
-            // XXX: need fix for GNU style
-            pos -= s->indent_width;
+        if (c == '{' && !eoi_found && !found_assignment) {
+            if (!block_keyword || pos == s->indent_width)
+                pos -= s->indent_width;
         }
         break;
     }
