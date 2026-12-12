@@ -2,7 +2,7 @@
 
 This is the TODO list for qemacs
 - Author: Charlie Gordon
-- Updated: 2026-06-05
+- Updated: 2026-12-12
 
 # Priority Tasks
 
@@ -56,7 +56,6 @@ This is the TODO list for qemacs
 * optional 64-bit offsets on 64-bit systems, use typedef for buffer offsets
 * synced virtual buffers with restricted range
 * unsynced virtual buffers with restricted range and specific mode/charset
-* add `active_mark` and `active_region` flags in window/buffer states
 * implement `narrow_start̀` and `narrow_end`
 * `save-some-buffers` command on `C-x s`: save modified file-visiting buffers, asks user about each one.
 * `rename-buffer` on `C-x x r`
@@ -317,7 +316,7 @@ This is the TODO list for qemacs
 
 * pass argval and pagewise to `do_scroll_up_down()` or split command
 * files: fix `SPC` / `TAB` distinct behaviors on **~/comp/project/gnachman/**
-* basic: update default settings to `indent_tabs_mode = 0`, `indent_width = 4`, my-colors
+* basic: review default colors (`my-colors`)
 * basic: reset last command when executing macro
 * basic: make `do_word_right`, `do_word_left`, `do_bol`, `do_eol`... return new offset
 * basic: use visual movement for left, right, up, down and character based for `C-b C-f C-n C-p`
@@ -350,7 +349,7 @@ This is the TODO list for qemacs
 
 ## Searching
 
-* add binding to convert the list of search matches into a multi-cursor (use `C-\` ?)
+* add binding to convert the list of search matches into a multi-cursor
 * `C-g` in incremental search should reset the last search flags
 * range restricted search and replace
 * store incremental search strings in search history list
@@ -545,14 +544,10 @@ This is the TODO list for qemacs
 
 ## Undo
 
-* keep modified status when undoing past a buffer save command
-* allow file save when undo clears file modified flag
+* allow explicitly saving an unmodified buffer after undo
 * undo some cursor movements
 * group undo entries to match command and or macro boundaries
-* saving the file kills the redo stack!
-* when undo resets the modified buffer flag, this prevents file save
 * store cursor movements in undo records
-* kill redo list when forking after undo
 * undo should handle sequence of undo records upto tagged start.
 * add disable-undo for tests and benchmarking
 * limit size of undo buffers (`undo-outer-limit`, default 3000000)
