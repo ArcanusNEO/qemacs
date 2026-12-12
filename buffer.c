@@ -27,6 +27,9 @@
 #ifdef CONFIG_MMAP
 #include <sys/mman.h>
 #endif
+#ifdef __linux__
+#include <sys/xattr.h>
+#endif
 
 enum {
     SAVELOG_ENABLED = 1,
@@ -2468,6 +2471,51 @@ static int raw_buffer_write(EditBuffer *b, int start, int end, int fd)
 }
 
 #if !defined(CONFIG_WIN32) && !defined(CONFIG_ATARI)
+#ifdef __linux__
+/* A replacement inode does not inherit the file's user metadata or ACL.
+ * Never transfer capabilities or other privileged attributes to new data. */
+static int copy_file_attributes(const char *path, int fd)
+{
+    char *names, *name, *value = NULL;
+    ssize_t len = listxattr(path, NULL, 0);
+    int ret = -1;
+
+    if (len < 0)
+        return errno == ENOTSUP ? 0 : -1;
+    /* Drop any access ACL inherited from the destination directory. */
+    if (fremovexattr(fd, "system.posix_acl_access") < 0
+    &&  errno != ENODATA && errno != ENOTSUP)
+        return -1;
+    if (!len)
+        return 0;
+    names = qe_malloc_bytes(len);
+    if (!names)
+        return -1;
+    len = listxattr(path, names, len);
+    if (len < 0)
+        goto done;
+    for (name = names; name < names + len; name += strlen(name) + 1) {
+        ssize_t size;
+
+        if (strncmp(name, "user.", 5) && !strequal(name, "system.posix_acl_access"))
+            continue;
+        size = getxattr(path, name, NULL, 0);
+        if (size < 0)
+            goto done;
+        value = qe_malloc_bytes(size + 1);
+        if (!value || getxattr(path, name, value, size) != size
+        ||  fsetxattr(fd, name, value, size, 0) < 0)
+            goto done;
+        qe_free(&value);
+    }
+    ret = 0;
+ done:
+    qe_free(&value);
+    qe_free(&names);
+    return ret;
+}
+#endif
+
 /* Never truncate an existing regular file: a short write would lose
  * the original, and truncating mapped pages can also cause SIGBUS.
  * Follow symlinks but replace only the selected hard link. */
@@ -2489,9 +2537,13 @@ static int raw_buffer_replace(EditBuffer *b, int start, int end,
     if (fd < 0)
         goto done;
     ret = raw_buffer_write(b, start, end, fd);
-    if (ret >= 0 && (fchown(fd, st->st_uid, st->st_gid) < 0
-                  || fchmod(fd, st->st_mode & 0777) < 0
-                  || fsync(fd) < 0))
+    if (ret >= 0 && fchown(fd, st->st_uid, st->st_gid) < 0)
+        ret = -1;
+#ifdef __linux__
+    if (ret >= 0 && copy_file_attributes(target, fd) < 0)
+        ret = -1;
+#endif
+    if (ret >= 0 && (fchmod(fd, st->st_mode & 0777) < 0 || fsync(fd) < 0))
         ret = -1;
     if (close(fd) < 0)
         ret = -1;
