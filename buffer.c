@@ -27,6 +27,9 @@
 #ifdef CONFIG_MMAP
 #include <sys/mman.h>
 #endif
+#ifdef __linux__
+#include <sys/xattr.h>
+#endif
 
 enum {
     SAVELOG_ENABLED = 1,
@@ -86,20 +89,20 @@ static inline Page *find_page(EditBuffer *b, int offset, int *page_offset_ptr)
 }
 
 /* prepare a page to be written */
-static void update_page(Page *p)
+static int update_page(Page *p)
 {
     u8 *buf;
 
     /* if the page is read only, copy it */
     if (p->flags & PG_READ_ONLY) {
         buf = qe_malloc_dup_bytes(p->data, p->size);
-        /* XXX: should return an error */
         if (!buf)
-            return;
+            return -1;
         p->data = buf;
         p->flags &= ~PG_READ_ONLY;
     }
     p->flags &= ~(PG_VALID_POS | PG_VALID_CHAR | PG_VALID_COLORS);
+    return 0;
 }
 
 /* Read one raw byte from the buffer:
@@ -831,12 +834,6 @@ void eb_clear(EditBuffer *b)
 
 #ifdef CONFIG_MMAP
     eb_munmap_buffer(b);
-
-    /* close and reset file handle */
-    if (b->map_handle > 0) {
-        close(b->map_handle);
-    }
-    b->map_handle = 0;
 #endif
     eb_set_modified(b, 0);
 
@@ -2355,8 +2352,10 @@ void eb_munmap_buffer(EditBuffer *b)
 {
     if (b->map_address) {
         munmap(b->map_address, b->map_length);
+        close(b->map_handle);
         b->map_address = NULL;
         b->map_length = 0;
+        b->map_handle = 0;
     }
 }
 
@@ -2378,15 +2377,16 @@ int eb_mmap_buffer(EditBuffer *b, const char *filename)
         close(fd);
         return -1;
     }
-    b->map_address = file_ptr;
-    b->map_length = file_size;
-
     n = (file_size + MAX_PAGE_SIZE - 1) / MAX_PAGE_SIZE;
     p = qe_malloc_array(Page, n);
     if (!p) {
+        munmap(file_ptr, file_size);
         close(fd);
         return -1;
     }
+    b->map_address = file_ptr;
+    b->map_length = file_size;
+    b->map_handle = fd;
     b->page_table = p;
     b->total_size = file_size;
     b->nb_pages = n;
@@ -2403,8 +2403,6 @@ int eb_mmap_buffer(EditBuffer *b, const char *filename)
         size -= len;
         p++;
     }
-    // XXX: not needed
-    b->map_handle = fd;
     //put_status(b->qs->active_window, "");
     return 0;
 }
@@ -2433,20 +2431,11 @@ static int raw_buffer_load(EditBuffer *b, FILE *f)
     return -1;
 }
 
-/* Write bytes between <start> and <end> to file filename,
- * return bytes written or -1 if error
- */
-static int raw_buffer_save(EditBuffer *b, int start, int end,
-                           const char *filename)
+static int raw_buffer_write(EditBuffer *b, int start, int end, int fd)
 {
-    int fd, len, size, written;
+    int len, size, written;
     unsigned char buf[IOBUF_SIZE];
 
-    fd = open(filename, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd < 0)
-        return -1;
-
-    //put_status(b->qs->active_window, "Writing %s", filename);
     if (end < start) {
         int tmp = start;
         start = end;
@@ -2462,19 +2451,216 @@ static int raw_buffer_save(EditBuffer *b, int start, int end,
         len = size;
         if (len > IOBUF_SIZE)
             len = IOBUF_SIZE;
-        eb_read(b, start, buf, len);
-        len = write(fd, buf, len);
-        if (len < 0) {
-            close(fd);
+        if (eb_read(b, start, buf, len) != len)
             return -1;
-        }
+        len = write(fd, buf, len);
+        if (len < 0 && errno == EINTR)
+            continue;
+        if (len <= 0)
+            return -1;
         written += len;
         start += len;
         size -= len;
     }
-    close(fd);
-    //put_status(b->qs->active_window, "");
     return written;
+}
+
+#if !defined(CONFIG_WIN32) && !defined(CONFIG_ATARI)
+#ifdef __linux__
+/* A replacement inode does not inherit the file's user metadata or ACL.
+ * Never transfer capabilities or other privileged attributes to new data. */
+static int copy_file_attributes(const char *path, int fd)
+{
+    char *names, *name, *value = NULL;
+    ssize_t len, capacity = listxattr(path, NULL, 0);
+    int ret = -1;
+
+    if (capacity < 0)
+        return errno == ENOTSUP ? 0 : -1;
+    /* Drop any access ACL inherited from the destination directory. */
+    if (fremovexattr(fd, "system.posix_acl_access") < 0
+    &&  errno != ENODATA && errno != ENOTSUP)
+        return -1;
+    if (!capacity)
+        return 0;
+    names = qe_malloc_bytes(capacity);
+    if (!names)
+        return -1;
+    len = listxattr(path, names, capacity);
+    if (len < 0 || len > capacity)
+        goto done;
+    for (name = names; name < names + len; name += strlen(name) + 1) {
+        ssize_t size;
+
+        if (strncmp(name, "user.", 5) && !strequal(name, "system.posix_acl_access"))
+            continue;
+        size = getxattr(path, name, NULL, 0);
+        if (size < 0)
+            goto done;
+        value = qe_malloc_bytes(size + 1);
+        if (!value || getxattr(path, name, value, size) != size
+        ||  fsetxattr(fd, name, value, size, 0) < 0)
+            goto done;
+        qe_free(&value);
+    }
+    ret = 0;
+ done:
+    qe_free(&value);
+    qe_free(&names);
+    return ret;
+}
+#endif
+
+#ifdef CONFIG_MMAP
+/* Writes can overwrite pages we have yet to read, and truncation can
+ * cause SIGBUS. Other buffers may map the same file under another name. */
+static int detach_file_mappings(QEmacsState *qs, const struct stat *st)
+{
+    EditBuffer *b;
+    struct stat mapped;
+    int i;
+
+    for (b = qs->first_buffer; b; b = b->next) {
+        if (!b->map_address)
+            continue;
+        if (fstat(b->map_handle, &mapped) < 0)
+            return -1;
+        if (mapped.st_dev != st->st_dev || mapped.st_ino != st->st_ino)
+            continue;
+        if (mapped.st_size < b->map_length)
+            return -1;
+        for (i = 0; i < b->nb_pages; i++) {
+            Page *p = &b->page_table[i];
+            if ((p->flags & PG_READ_ONLY) && update_page(p) < 0)
+                return -1;
+        }
+        eb_munmap_buffer(b);
+    }
+    return 0;
+}
+#endif
+
+/* A writable file need not be replaceable. Never modify another hard
+ * link or a different file that appeared while preparing the save. */
+static int raw_buffer_save_in_place(EditBuffer *b, int start, int end,
+                                    const char *target, const struct stat *st)
+{
+    struct stat current;
+    int fd, ret = -1;
+
+    if (st->st_nlink != 1)
+        return -1;
+    fd = open(target, O_WRONLY | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0)
+        return -1;
+    if (fstat(fd, &current) < 0 || !S_ISREG(current.st_mode)
+    ||  current.st_dev != st->st_dev || current.st_ino != st->st_ino
+    ||  current.st_nlink != 1)
+        goto done;
+#ifdef CONFIG_MMAP
+    if (detach_file_mappings(b->qs, &current) < 0)
+        goto done;
+#endif
+    /* An in-place write is not atomic. Defer removing the old tail until
+     * all the new contents have been written. */
+    ret = raw_buffer_write(b, start, end, fd);
+    if (ret >= 0 && (ftruncate(fd, ret) < 0 || fsync(fd) < 0))
+        ret = -1;
+ done:
+    if (close(fd) < 0)
+        ret = -1;
+    return ret;
+}
+
+/* Prefer a sibling temporary file. Only permission failures specific to
+ * replacement may fall back to writing the original inode. */
+static int raw_buffer_replace(EditBuffer *b, int start, int end,
+                              const char *filename, const struct stat *st)
+{
+    char tmp[MAX_FILENAME_SIZE];
+    char *target;
+    struct stat current;
+    int fd, ret = -1, fallback = 0;
+
+    target = realpath(filename, NULL);
+    if (!target)
+        return -1;
+    if (access(target, W_OK) < 0
+    ||  snprintf(tmp, sizeof(tmp), "%.*s.qe-XXXXXX",
+                 (int)get_basename_offset(target), target) >= ssizeof(tmp))
+        goto done;
+    fd = mkstemp(tmp);
+    if (fd < 0) {
+        fallback = errno == EACCES || errno == EPERM;
+        goto done;
+    }
+    ret = raw_buffer_write(b, start, end, fd);
+    if (ret >= 0 && fchown(fd, st->st_uid, st->st_gid) < 0) {
+        fallback = errno == EPERM;
+        ret = -1;
+    }
+#ifdef __linux__
+    if (ret >= 0 && copy_file_attributes(target, fd) < 0)
+        ret = -1;
+#endif
+    if (ret >= 0 && (fchmod(fd, st->st_mode & 0777) < 0 || fsync(fd) < 0))
+        ret = -1;
+    if (close(fd) < 0) {
+        fallback = 0;
+        ret = -1;
+    }
+    if (ret >= 0 && (lstat(target, &current) < 0
+    ||  current.st_dev != st->st_dev || current.st_ino != st->st_ino))
+        ret = -1;
+    if (ret >= 0 && rename(tmp, target) < 0) {
+        fallback = errno == EACCES || errno == EPERM;
+        ret = -1;
+    }
+    if (ret < 0 && unlink(tmp) < 0)
+        fallback = 0;
+ done:
+    if (fallback)
+        ret = raw_buffer_save_in_place(b, start, end, target, st);
+    qe_free(&target);
+    return ret;
+}
+#endif
+
+/* Write bytes between <start> and <end> to file filename,
+ * return bytes written or -1 if error
+ */
+static int raw_buffer_save_mode(EditBuffer *b, int start, int end,
+                                const char *filename, int create_mode)
+{
+    int fd, ret, flags = O_WRONLY | O_CREAT | O_TRUNC;
+
+#if !defined(CONFIG_WIN32) && !defined(CONFIG_ATARI)
+    struct stat st;
+
+    if (stat(filename, &st) == 0) {
+        if (S_ISREG(st.st_mode))
+            return raw_buffer_replace(b, start, end, filename, &st);
+        flags = O_WRONLY;
+    } else {
+        if (errno != ENOENT)
+            return -1;
+        flags = O_WRONLY | O_CREAT | O_EXCL;
+    }
+#endif
+    fd = open(filename, flags, create_mode);
+    if (fd < 0)
+        return -1;
+    ret = raw_buffer_write(b, start, end, fd);
+    if (close(fd) < 0)
+        ret = -1;
+    if (ret < 0 && (flags & O_EXCL))
+        unlink(filename);
+    return ret;
+}
+
+static int raw_buffer_save(EditBuffer *b, int start, int end, const char *filename)
+{
+    return raw_buffer_save_mode(b, start, end, filename, 0666);
 }
 
 static void raw_buffer_close(qe__unused__ EditBuffer *b)
@@ -3250,7 +3436,7 @@ int eb_write_buffer(EditBuffer *b, int start, int end, const char *filename)
  */
 int eb_save_buffer(EditBuffer *b)
 {
-    int ret, st_mode;
+    int ret, st_mode, backed_up = 0;
     char buf1[MAX_FILENAME_SIZE];
     const char *filename;
     struct stat st;
@@ -3260,27 +3446,37 @@ int eb_save_buffer(EditBuffer *b)
 
     filename = b->filename;
     /* get old file permission */
-    st_mode = 0644;
+    st_mode = -1;
     if (stat(filename, &st) == 0)
-        st_mode = st.st_mode & 0777;
+        st_mode = st.st_mode;
 
     if (!b->qs->backup_inhibited
     &&  strlen(filename) < MAX_FILENAME_SIZE - 1) {
         /* backup old file if present */
         if (snprintf(buf1, sizeof(buf1), "%s~", filename) < ssizeof(buf1)) {
-            // should check error code
-            rename(filename, buf1);
+            backed_up = !rename(filename, buf1);
         }
     }
 
-    /* CG: should pass st_mode to buffer_save */
-    ret = b->data_type->buffer_save(b, 0, b->total_size, filename);
-    if (ret < 0)
+    if (backed_up && st_mode != -1 && b->data_type == &raw_data_type)
+        ret = raw_buffer_save_mode(b, 0, b->total_size, filename, st_mode & 0777);
+    else
+        ret = b->data_type->buffer_save(b, 0, b->total_size, filename);
+    if (ret < 0) {
+        if (backed_up)
+            rename(buf1, filename);
         return ret;
+    }
 
 #ifndef CONFIG_WIN32
-    /* set correct file st_mode to old file permissions */
-    chmod(filename, st_mode);
+    /* Existing raw files already kept their mode, either on the temporary
+     * descriptor or on the original inode, which we may not own. */
+#ifndef CONFIG_ATARI
+    if (!backed_up && b->data_type == &raw_data_type && S_ISREG(st_mode))
+        st_mode = -1;
+#endif
+    if (st_mode != -1)
+        chmod(filename, st_mode & 0777);
 #endif
     if (stat(filename, &st) == 0) {
         b->file_mtime = st.st_mtime;
