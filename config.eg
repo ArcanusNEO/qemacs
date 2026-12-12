@@ -6,6 +6,9 @@
 //
 // underscores can be used in command names instead of dash.
 //
+// Built-in defaults use 2-column tabs and indentation, spaces for
+// indentation, and GNU-style C indentation. Automatic wrapping breaks long
+// lines in wide windows and truncates them in narrow windows.
 // Region commands operate on whole lines when the region is inactive.
 //
 // Changing a default updates existing buffers/windows that still inherit it.

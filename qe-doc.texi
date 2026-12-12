@@ -324,6 +324,12 @@ QEmacs tries to load a configuration file in @file{~/.qe/config}. Each
 line of the configuration file is a QEmacs command with a C like syntax
 ('-' in command name can be replaced by '_').
 
+By default, tabs and indentation are 2 columns wide. Indentation uses
+spaces, and C-like modes use GNU-style brace indentation. In automatic
+wrap mode, windows at least three quarters of the screen width wrap long
+lines at the window edge. Narrower windows truncate them. Use
+@code{word-wrap} to wrap at word boundaries instead.
+
 The @code{default-tab-width}, @code{default-fill-column},
 @code{default-indent-width}, and @code{default-indent-tabs-mode} variables
 also update existing buffers, windows, and saved window states that still
