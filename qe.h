@@ -499,16 +499,6 @@ struct EditBuffer {
      */
 };
 
-/* the log buffer is used for the undo operation */
-/* header of log operation */
-typedef struct LogBuffer {
-    u8 pad1, pad2;    /* for Log buffer readability */
-    u8 op;
-    u8 was_modified;
-    int offset;
-    int size;
-} LogBuffer;
-
 void qe_trace_bytes(QEmacsState *qs, const void *buf, int size, int state);
 void qe_trace_debug(QEmacsState *qs, const char *fmt, ...) qe__attr_printf(2,3);
 void qe_data_init(QEmacsState *qs);
@@ -530,7 +520,6 @@ int eb_insert(EditBuffer *b, int offset, const void *buf, int size);
 int eb_delete(EditBuffer *b, int offset, int size);
 int eb_replace(EditBuffer *b, int offset, int size, const void *buf, int size1);
 void eb_free_log_buffer(EditBuffer *b);
-
 void eb_set_charset(EditBuffer *b, QECharset *charset, EOLType eol_type);
 qe__attr_nonnull((1,3))
 char32_t eb_nextc(EditBuffer *b, int offset, int *next_ptr);

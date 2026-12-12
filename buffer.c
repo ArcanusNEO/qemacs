@@ -28,8 +28,35 @@
 #include <sys/mman.h>
 #endif
 
-static void eb_addlog(EditBuffer *b, enum LogOperation op,
-                      int offset, int size);
+enum {
+    SAVELOG_ENABLED = 1,
+    SAVELOG_DISABLED = 2,
+    SAVELOG_UNDO = 4,
+};
+
+enum {
+    EB_LOG_FLAG_UNDO = 0x01,
+};
+
+/* Log header, followed by optional data and an int holding the data size. */
+typedef struct LogBuffer {
+    u8 pad;
+    u8 op;
+    u8 was_modified;
+    u8 flags;
+    int offset;
+    int size;
+} LogBuffer;
+
+static void eb_addlog_flags(EditBuffer *b, enum LogOperation op,
+                            int offset, int size, unsigned int flags);
+
+static void eb_addlog(EditBuffer *b, enum LogOperation op, int offset, int size)
+{
+    unsigned int flags = (b->save_log & SAVELOG_UNDO) ? EB_LOG_FLAG_UNDO : 0;
+
+    eb_addlog_flags(b, op, offset, size, flags);
+}
 
 /************************************************************/
 /* basic access to the edit buffer */
@@ -662,6 +689,7 @@ void eb_free_log_buffer(EditBuffer *b)
     b->log_new_index = 0;
     b->log_current = 0;
     b->nb_logs = 0;
+    b->last_log = LOGOP_FREE;
 }
 
 /* rename a buffer: modify name to ensure uniqueness */
@@ -1159,8 +1187,54 @@ void eb_style_callback(EditBuffer *b, void *opaque, int arg,
 /************************************************************/
 /* undo buffer */
 
-static void eb_addlog(EditBuffer *b, enum LogOperation op,
-                      int offset, int size)
+static int eb_log_read_record(EditBuffer *b, int index, int limit,
+                              LogBuffer *lb, int *next_index)
+{
+    int data_size, trailer;
+    int64_t trailer_index, next;
+
+    if (!b->log_buffer || index < 0 || limit < 0 || index > limit
+    ||  limit > b->log_buffer->total_size
+    ||  limit - index < (int)(sizeof(*lb) + sizeof(trailer))
+    ||  eb_read(b->log_buffer, index, lb, sizeof(*lb)) != sizeof(*lb)
+    ||  lb->op < LOGOP_WRITE || lb->op > LOGOP_DELETE
+    ||  lb->was_modified > 1 || (lb->flags & ~EB_LOG_FLAG_UNDO)
+    ||  lb->offset < 0 || lb->size < 0)
+        return -1;
+
+    data_size = lb->op == LOGOP_INSERT ? 0 : lb->size;
+    trailer_index = (int64_t)index + sizeof(*lb) + data_size;
+    next = trailer_index + sizeof(trailer);
+    if (next > limit
+    ||  eb_read(b->log_buffer, trailer_index, &trailer,
+                sizeof(trailer)) != sizeof(trailer)
+    ||  trailer != data_size)
+        return -1;
+
+    *next_index = next;
+    return 0;
+}
+
+static int eb_log_read_previous(EditBuffer *b, int end,
+                                LogBuffer *lb, int *index_ptr)
+{
+    int data_size, index, next;
+
+    if (end < (int)(sizeof(*lb) + sizeof(data_size))
+    ||  eb_read(b->log_buffer, end - sizeof(data_size),
+                &data_size, sizeof(data_size)) != sizeof(data_size)
+    ||  data_size < 0
+    ||  data_size > end - (int)(sizeof(*lb) + sizeof(data_size)))
+        return -1;
+    index = end - sizeof(data_size) - data_size - sizeof(*lb);
+    if (eb_log_read_record(b, index, end, lb, &next) < 0 || next != end)
+        return -1;
+    *index_ptr = index;
+    return 0;
+}
+
+static void eb_addlog_flags(EditBuffer *b, enum LogOperation op,
+                            int offset, int size, unsigned int flags)
 {
     int was_modified, len, size_trailer;
     LogBuffer lb;
@@ -1169,7 +1243,7 @@ static void eb_addlog(EditBuffer *b, enum LogOperation op,
     b->change_count++;
 
     /* callbacks and logging disabled for composite undo phase */
-    if (b->save_log & 2)
+    if (b->save_log & SAVELOG_DISABLED)
         return;
 
     /* call each callback */
@@ -1181,7 +1255,7 @@ static void eb_addlog(EditBuffer *b, enum LogOperation op,
     b->modified = 1;
     b->mtime = get_clock_ms();
 
-    if (!b->save_log)
+    if (!(b->save_log & SAVELOG_ENABLED))
         return;
 
     if (!b->log_buffer) {
@@ -1201,15 +1275,17 @@ static void eb_addlog(EditBuffer *b, enum LogOperation op,
         b->last_log_char = 0;
         b->nb_logs = 0;
     }
+
     /* XXX: better test to limit size */
-    if (b->nb_logs >= (NB_LOGS_MAX-1)) {
+    /* Undo inverses must not evict records needed by redo, so they may
+     * briefly grow the log beyond NB_LOGS_MAX. */
+    if (!(flags & EB_LOG_FLAG_UNDO)
+    &&  b->nb_logs >= (NB_LOGS_MAX - 1)) {
         /* no free space, delete least recent entry */
-        /* XXX: should check undo record integrity */
-        eb_read(b->log_buffer, 0, &lb, sizeof(lb));
-        len = lb.size;
-        if (lb.op == LOGOP_INSERT)
-            len = 0;
-        len += sizeof(LogBuffer) + sizeof(int);
+        if (eb_log_read_record(b, 0, b->log_new_index, &lb, &len) < 0) {
+            eb_free_log_buffer(b);
+            return;
+        }
         eb_delete(b->log_buffer, 0, len);
         b->log_new_index -= len;
         if (b->log_current > 1)
@@ -1224,8 +1300,9 @@ static void eb_addlog(EditBuffer *b, enum LogOperation op,
                 sizeof(int)) == sizeof(int)
     &&  size_trailer == 0
     &&  eb_read(b->log_buffer, b->log_new_index - sizeof(lb) - sizeof(int), &lb,
-                sizeof(lb)) == sizeof(lb)
+                 sizeof(lb)) == sizeof(lb)
     &&  lb.op == LOGOP_INSERT
+    &&  lb.flags == flags
     &&  lb.offset + lb.size == offset) {
         lb.size += size;
         eb_write(b->log_buffer, b->log_new_index - sizeof(lb) - sizeof(int), &lb, sizeof(lb));
@@ -1237,9 +1314,9 @@ static void eb_addlog(EditBuffer *b, enum LogOperation op,
     /* XXX: should check undo record integrity */
 
     /* header */
-    lb.pad1 = '\n';   /* make log buffer display readable */
-    lb.pad2 = ':';
+    lb.pad = '\n';   /* make log buffer display readable */
     lb.op = op;
+    lb.flags = flags;
     lb.offset = offset;
     lb.size = size;
     lb.was_modified = was_modified;
@@ -1269,11 +1346,19 @@ void do_undo(EditState *s)
 {
     QEmacsState *qs = s->qs;
     EditBuffer *b = s->b;
-    int log_index, size_trailer;
+    int log_end, log_index, saved_log;
     LogBuffer lb;
+
+    if (check_read_only(s))
+        return;
 
     if (!b->log_buffer) {
         put_error(s, "No undo information");
+        return;
+    }
+    if (!(b->save_log & SAVELOG_ENABLED)
+    ||  (b->save_log & SAVELOG_DISABLED)) {
+        put_error(s, "Undo logging is disabled");
         return;
     }
 
@@ -1288,11 +1373,11 @@ void do_undo(EditState *s)
     }
 
     if (b->log_current == 0) {
-        log_index = b->log_new_index;
+        log_end = b->log_new_index;
     } else {
-        log_index = b->log_current - 1;
+        log_end = b->log_current - 1;
     }
-    if (log_index == 0) {
+    if (log_end == 0) {
         put_error(s, "No further undo information");
         return;
     } else {
@@ -1305,43 +1390,49 @@ void do_undo(EditState *s)
         qe_register_transient_binding(qs, "redo", "r");
     }
 
-    /* go backward */
-    log_index -= sizeof(int);
-    eb_read(b->log_buffer, log_index, &size_trailer, sizeof(int));
-    log_index -= size_trailer + sizeof(LogBuffer);
+    if (eb_log_read_previous(b, log_end, &lb, &log_index) < 0) {
+        eb_free_log_buffer(b);
+        put_error(s, "Malformed undo information");
+        return;
+    }
 
     /* log_current is 1 + index to have zero as default value */
     b->log_current = log_index + 1;
 
     /* play the log entry */
-    eb_read(b->log_buffer, log_index, &lb, sizeof(LogBuffer));
     log_index += sizeof(LogBuffer);
 
     b->last_log = 0;  /* prevent log compression */
 
     switch (lb.op) {
     case LOGOP_WRITE:
-        /* we must disable the log because we want to record a single
-           write (we should have the single operation: eb_write_buffer) */
-        b->save_log |= 2;
+        /* Capture the replacement bytes before restoring the old ones. */
+        eb_addlog_flags(b, LOGOP_WRITE, lb.offset, lb.size,
+                        EB_LOG_FLAG_UNDO);
+        saved_log = b->save_log;
+        b->save_log = saved_log | SAVELOG_DISABLED;
         eb_delete(b, lb.offset, lb.size);
         eb_insert_buffer(b, lb.offset, b->log_buffer, log_index, lb.size);
-        b->save_log &= ~2;
-        eb_addlog(b, LOGOP_WRITE, lb.offset, lb.size);
+        b->save_log = saved_log;
         s->offset = lb.offset + lb.size;
         break;
     case LOGOP_DELETE:
         /* we must also disable the log there because the log buffer
            would be modified BEFORE we insert it by the implicit
            eb_addlog */
-        b->save_log |= 2;
+        saved_log = b->save_log;
+        b->save_log = saved_log | SAVELOG_DISABLED;
         eb_insert_buffer(b, lb.offset, b->log_buffer, log_index, lb.size);
-        b->save_log &= ~2;
-        eb_addlog(b, LOGOP_INSERT, lb.offset, lb.size);
+        b->save_log = saved_log;
+        eb_addlog_flags(b, LOGOP_INSERT, lb.offset, lb.size,
+                        EB_LOG_FLAG_UNDO);
         s->offset = lb.offset + lb.size;
         break;
     case LOGOP_INSERT:
+        saved_log = b->save_log;
+        b->save_log = saved_log | SAVELOG_UNDO;
         eb_delete(b, lb.offset, lb.size);
+        b->save_log = saved_log;
         s->offset = lb.offset;
         break;
     default:
@@ -1354,11 +1445,19 @@ void do_undo(EditState *s)
 void do_redo(EditState *s)
 {
     EditBuffer *b = s->b;
-    int log_index, size_trailer;
-    LogBuffer lb;
+    int inverse_index, log_index, next, saved_log;
+    LogBuffer inverse, lb;
+
+    if (check_read_only(s))
+        return;
 
     if (!b->log_buffer) {
         put_error(s, "No undo information");
+        return;
+    }
+    if (!(b->save_log & SAVELOG_ENABLED)
+    ||  (b->save_log & SAVELOG_DISABLED)) {
+        put_error(s, "Undo logging is disabled");
         return;
     }
 
@@ -1379,51 +1478,59 @@ void do_redo(EditState *s)
 
     /* go forward in undo stack */
     log_index = b->log_current - 1;
-    eb_read(b->log_buffer, log_index, &lb, sizeof(LogBuffer));
-    log_index += sizeof(LogBuffer);
-    if (lb.op != LOGOP_INSERT)
-        log_index += lb.size;
-    log_index += sizeof(int);
+    if (eb_log_read_record(b, log_index, b->log_new_index, &lb, &next) < 0
+    ||  eb_log_read_previous(b, b->log_new_index,
+                             &inverse, &inverse_index) < 0
+    ||  next > inverse_index
+    ||  !(inverse.flags & EB_LOG_FLAG_UNDO)
+    ||  inverse.offset != lb.offset || inverse.size != lb.size
+    ||  (lb.op == LOGOP_WRITE && inverse.op != LOGOP_WRITE)
+    ||  (lb.op == LOGOP_INSERT && inverse.op != LOGOP_DELETE)
+    ||  (lb.op == LOGOP_DELETE && inverse.op != LOGOP_INSERT)) {
+        eb_free_log_buffer(b);
+        put_error(s, "Malformed undo information");
+        return;
+    }
     /* log_current is 1 + index to have zero as default value */
-    b->log_current = log_index + 1;
-
-    /* go backward from the end and remove undo record */
-    log_index = b->log_new_index;
-    log_index -= sizeof(int);
-    eb_read(b->log_buffer, log_index, &size_trailer, sizeof(int));
-    log_index -= size_trailer + sizeof(LogBuffer);
+    b->log_current = next + 1;
 
     /* play the log entry */
-    eb_read(b->log_buffer, log_index, &lb, sizeof(LogBuffer));
-    log_index += sizeof(LogBuffer);
+    lb = inverse;
+    log_index = inverse_index + sizeof(LogBuffer);
 
     switch (lb.op) {
     case LOGOP_WRITE:
         /* we must disable the log because we want to record a single
            write (we should have the single operation: eb_write_buffer) */
-        b->save_log |= 2;
+        saved_log = b->save_log;
+        b->save_log = saved_log | SAVELOG_DISABLED;
         eb_delete(b, lb.offset, lb.size);
         eb_insert_buffer(b, lb.offset, b->log_buffer, log_index, lb.size);
-        b->save_log &= ~3;
-        eb_addlog(b, LOGOP_WRITE, lb.offset, lb.size);
-        b->save_log |= 1;
+        b->save_log = saved_log & ~(SAVELOG_ENABLED | SAVELOG_DISABLED);
+        eb_addlog_flags(b, LOGOP_WRITE, lb.offset, lb.size,
+                        EB_LOG_FLAG_UNDO);
+        b->save_log = saved_log;
         s->offset = lb.offset + lb.size;
         break;
     case LOGOP_DELETE:
         /* we must also disable the log there because the log buffer
            would be modified BEFORE we insert it by the implicit
            eb_addlog */
-        b->save_log |= 2;
+        saved_log = b->save_log;
+        b->save_log = saved_log | SAVELOG_DISABLED;
         eb_insert_buffer(b, lb.offset, b->log_buffer, log_index, lb.size);
-        b->save_log &= ~3;
-        eb_addlog(b, LOGOP_INSERT, lb.offset, lb.size);
-        b->save_log |= 1;
+        b->save_log = saved_log & ~(SAVELOG_ENABLED | SAVELOG_DISABLED);
+        eb_addlog_flags(b, LOGOP_INSERT, lb.offset, lb.size,
+                        EB_LOG_FLAG_UNDO);
+        b->save_log = saved_log;
         s->offset = lb.offset + lb.size;
         break;
     case LOGOP_INSERT:
-        b->save_log &= ~1;
+        saved_log = b->save_log;
+        b->save_log = (saved_log & ~(SAVELOG_ENABLED | SAVELOG_DISABLED))
+            | SAVELOG_UNDO;
         eb_delete(b, lb.offset, lb.size);
-        b->save_log |= 1;
+        b->save_log = saved_log;
         s->offset = lb.offset;
         break;
     default:
@@ -1432,11 +1539,12 @@ void do_redo(EditState *s)
 
     b->modified = lb.was_modified;
 
-    log_index -= sizeof(LogBuffer);
-    eb_delete(b->log_buffer, log_index, b->log_new_index - log_index);
-    b->log_new_index = log_index;
+    eb_delete(b->log_buffer, inverse_index,
+              b->log_new_index - inverse_index);
+    b->log_new_index = inverse_index;
+    b->nb_logs--;
 
-    if (b->log_current >= log_index + 1) {
+    if (b->log_current >= inverse_index + 1) {
         /* redone everything */
         b->log_current = 0;
     }
