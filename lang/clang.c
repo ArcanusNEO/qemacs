@@ -875,15 +875,25 @@ static int normalize_indent(EditState *s, int offset, int indent)
     return offset;
 }
 
-/* Check if line starts with a label or a switch case */
-static int c_line_has_label(EditState *s, const char32_t *buf, int len,
-                            const QETermStyle *sbuf)
+static int c_indent_flavor(EditState *s)
+{
+    ModeDef *mode = s->colorize_mode ? s->colorize_mode : s->mode;
+
+    return mode ? mode->colorize_flags & CLANG_FLAVOR : CLANG_C;
+}
+
+/* Check if line starts with a label, switch case or C++ access specifier. */
+static int c_line_has_label(const char32_t *buf, int len,
+                            const QETermStyle *sbuf, int flavor)
 {
     char kbuf[64];
-    int i, style;
+    int i, klen, style;
 
     i = cp_skip_blanks(buf, 0, len);
 
+    /* Annotations and CSS-family variables use @name: syntax. */
+    if (buf[i] == '@')
+        return 0;
     style = sbuf[i];
     if (style == C_STYLE_COMMENT
     ||  style == C_STYLE_STRING
@@ -891,11 +901,18 @@ static int c_line_has_label(EditState *s, const char32_t *buf, int len,
     ||  style == C_STYLE_PREPROCESS)
         return 0;
 
-    i += get_c_identifier(kbuf, countof(kbuf), 0, buf, i, len, CLANG_C);
+    klen = get_c_identifier(kbuf, countof(kbuf), 0, buf, i, len, flavor);
+    if (!klen)
+        return 0;
+    i += klen;
     if (style == C_STYLE_KEYWORD && strfind("case|default", kbuf))
         return 1;
     i = cp_skip_blanks(buf, i, len);
-    return (buf[i] == ':');
+    if (buf[i] != ':' || (i + 1 < len && buf[i + 1] == ':'))
+        return 0;
+    if (style == C_STYLE_KEYWORD && strfind("private|protected|public", kbuf))
+        return flavor == CLANG_CPP;
+    return 1;
 }
 
 /* indent a line of C code starting at <offset> */
@@ -919,7 +936,7 @@ void c_indent_line(EditState *s, int offset0)
     QEColorizeContext cp[1];
     int offset, offset1, offsetl, pos, line_num, col_num;
     int i, eoi_found, len, pos1, lpos, style, line_num1, state;
-    int off, found_comma, has_else;
+    int off, found_comma, has_else, flavor;
     char32_t c;
     //int found_semi = 0;
     char32_t stack[MAX_STACK_SIZE];
@@ -927,6 +944,7 @@ void c_indent_line(EditState *s, int offset0)
     int stack_ptr;
 
     cp_initialize(cp, s);
+    flavor = c_indent_flavor(s);
 
     /* find start of line */
     eb_get_pos(s->b, &line_num, &col_num, offset0);
@@ -953,7 +971,7 @@ void c_indent_line(EditState *s, int offset0)
         // XXX: what if preprocessor directive is indented?
         if (pos1 == len || cp->sbuf[0] == C_STYLE_PREPROCESS)
             continue;
-        if (c_line_has_label(s, cp->buf, len, cp->sbuf)) {
+        if (c_line_has_label(cp->buf, len, cp->sbuf, flavor)) {
             pos1 = pos1 - s->qs->c_label_indent + s->indent_width;
         }
         /* scan the line from end to start */
@@ -1163,14 +1181,14 @@ void c_indent_line(EditState *s, int offset0)
             pos += 3;
             break;
         }
+        if (c_line_has_label(cp->buf + i, len - i, cp->sbuf + i, flavor)) {
+            pos -= s->indent_width + s->qs->c_label_indent;
+            break;
+        }
         if (qe_isalpha_(c)) {
             if (has_else == 1 && cp->buf[i] == 'i' && cp->buf[i + 1] == 'f' && !qe_isalnum_(cp->buf[i + 2])) {
                 /* unindent if after naked else */
                 pos -= s->indent_width;
-                break;
-            }
-            if (c_line_has_label(s, cp->buf + i, len - i, cp->sbuf + i)) {
-                pos -= s->indent_width + s->qs->c_label_indent;
                 break;
             }
             break;
