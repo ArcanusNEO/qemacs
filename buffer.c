@@ -2433,20 +2433,11 @@ static int raw_buffer_load(EditBuffer *b, FILE *f)
     return -1;
 }
 
-/* Write bytes between <start> and <end> to file filename,
- * return bytes written or -1 if error
- */
-static int raw_buffer_save(EditBuffer *b, int start, int end,
-                           const char *filename)
+static int raw_buffer_write(EditBuffer *b, int start, int end, int fd)
 {
-    int fd, len, size, written;
+    int len, size, written;
     unsigned char buf[IOBUF_SIZE];
 
-    fd = open(filename, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd < 0)
-        return -1;
-
-    //put_status(b->qs->active_window, "Writing %s", filename);
     if (end < start) {
         int tmp = start;
         start = end;
@@ -2462,19 +2453,86 @@ static int raw_buffer_save(EditBuffer *b, int start, int end,
         len = size;
         if (len > IOBUF_SIZE)
             len = IOBUF_SIZE;
-        eb_read(b, start, buf, len);
-        len = write(fd, buf, len);
-        if (len < 0) {
-            close(fd);
+        if (eb_read(b, start, buf, len) != len)
             return -1;
-        }
+        len = write(fd, buf, len);
+        if (len < 0 && errno == EINTR)
+            continue;
+        if (len <= 0)
+            return -1;
         written += len;
         start += len;
         size -= len;
     }
-    close(fd);
-    //put_status(b->qs->active_window, "");
     return written;
+}
+
+#ifdef CONFIG_MMAP
+/* Truncating the source file would invalidate pages still used by the
+ * buffer. Replace the target in its own directory, following symlinks. */
+static int raw_buffer_save_mapped(EditBuffer *b, int start, int end,
+                                  const char *filename, const struct stat *st)
+{
+    char tmp[MAX_FILENAME_SIZE];
+    char *target;
+    int fd, ret = -1;
+
+    target = realpath(filename, NULL);
+    if (!target)
+        return -1;
+    if (access(target, W_OK) < 0
+    ||  snprintf(tmp, sizeof(tmp), "%.*s.qe-XXXXXX",
+                 (int)get_basename_offset(target), target) >= ssizeof(tmp))
+        goto done;
+    fd = mkstemp(tmp);
+    if (fd < 0)
+        goto done;
+    ret = raw_buffer_write(b, start, end, fd);
+    if (ret >= 0 && (fchown(fd, st->st_uid, st->st_gid) < 0
+                  || fchmod(fd, st->st_mode & 0777) < 0
+                  || fsync(fd) < 0))
+        ret = -1;
+    if (close(fd) < 0)
+        ret = -1;
+    if (ret < 0 || rename(tmp, target) < 0) {
+        unlink(tmp);
+        ret = -1;
+    }
+ done:
+    qe_free(&target);
+    return ret;
+}
+#endif
+
+/* Write bytes between <start> and <end> to file filename,
+ * return bytes written or -1 if error
+ */
+static int raw_buffer_save(EditBuffer *b, int start, int end,
+                           const char *filename)
+{
+    int fd, ret, flags = O_WRONLY | O_CREAT | O_TRUNC;
+
+#ifdef CONFIG_MMAP
+    if (b->map_address) {
+        struct stat st;
+
+        if (stat(filename, &st) == 0) {
+            if (S_ISREG(st.st_mode))
+                return raw_buffer_save_mapped(b, start, end, filename, &st);
+        } else {
+            if (errno != ENOENT)
+                return -1;
+            flags = O_WRONLY | O_CREAT | O_EXCL;
+        }
+    }
+#endif
+    fd = open(filename, flags, 0644);
+    if (fd < 0)
+        return -1;
+    ret = raw_buffer_write(b, start, end, fd);
+    if (close(fd) < 0)
+        return -1;
+    return ret;
 }
 
 static void raw_buffer_close(qe__unused__ EditBuffer *b)
