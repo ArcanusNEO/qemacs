@@ -34,6 +34,48 @@ edit +eval 'self_insert_command(65)' +eval 'save_buffer()' +eval 'undo()' \
      +eval 'self_insert_command(67)' +eval 'undo()' +eval 'save_buffer()'
 printf Btest | cmp - "$file"
 
+# A short write must leave the original intact, including below the
+# mmap threshold. Ignore SIGXFSZ so write() reports the failure.
+file=$dir/small.txt
+awk 'BEGIN { for (i = 0; i < 8192; i++) print "abcdefghijklmno" }' > "$file"
+cp "$file" "$dir/expected"
+(
+    trap '' XFSZ
+    ulimit -f 64
+    run_qe +eval 'end_of_buffer()' +eval 'self_insert_command(88)' \
+           +eval 'save_buffer()'
+)
+cmp "$dir/expected" "$file"
+for tmp in "$dir"/.qe-*; do test ! -e "$tmp"; done
+
+# Replace the symlink target, leaving its other hard link alone.
+ln "$file" "$dir/old"
+ln -s small.txt "$dir/link"
+file=$dir/link
+run_qe +eval 'end_of_buffer()' +eval 'self_insert_command(88)' +eval 'save_buffer()'
+test -L "$file"
+cmp "$dir/expected" "$dir/old"
+printf X >> "$dir/expected"
+cmp "$dir/expected" "$file"
+
+# Check metadata where the filesystem and Linux attribute tools support it.
+file=$dir/small.txt
+if test "$(uname -s)" = Linux && command -v getfattr >/dev/null &&
+   setfattr -n user.qe -v test "$file" 2>/dev/null; then
+    run_qe +eval 'self_insert_command(65)' +eval 'save_buffer()'
+    test "$(getfattr --only-values -n user.qe "$file" 2>/dev/null)" = test
+    { printf A; cat "$dir/expected"; } | cmp - "$file"
+fi
+
+# Compare against a file with a different timestamp that is a strict
+# prefix of the edited buffer. EOF must prompt, not spin or overwrite.
+printf abc > "$file"
+cp "$file" "$dir/prefix"
+touch -t 200001010000 "$dir/prefix"
+run_qe +eval 'end_of_buffer()' +eval 'self_insert_command(88)' \
+       +eval "set_visited_file_name(\"$dir/prefix\", \"n\")" +eval 'save_buffer()'
+printf abc | cmp - "$dir/prefix"
+
 # Hit the 16 MiB mmap threshold. Both saves must keep the original
 # mapping readable, even though no backup rename precedes the write.
 file=$dir/large.txt
