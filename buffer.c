@@ -35,10 +35,12 @@ enum {
     SAVELOG_ENABLED = 1,
     SAVELOG_DISABLED = 2,
     SAVELOG_UNDO = 4,
+    SAVELOG_GROUP = 8,
 };
 
 enum {
     EB_LOG_FLAG_UNDO = 0x01,
+    EB_LOG_FLAG_CONTINUATION = 0x02, /* same undo step as the preceding record */
 };
 
 /* Log header, followed by optional data and an int holding the data size. */
@@ -1208,6 +1210,15 @@ void eb_style_callback(EditBuffer *b, void *opaque, int arg,
 /************************************************************/
 /* undo buffer */
 
+void eb_set_undo_group(EditBuffer *b, int active)
+{
+    if (active)
+        b->save_log |= SAVELOG_GROUP;
+    else
+        b->save_log &= ~SAVELOG_GROUP;
+    b->last_log = LOGOP_FREE;
+}
+
 static int eb_log_read_record(EditBuffer *b, int index, int limit,
                               LogBuffer *lb, int *next_index)
 {
@@ -1219,7 +1230,7 @@ static int eb_log_read_record(EditBuffer *b, int index, int limit,
     ||  limit - index < (int)(sizeof(*lb) + sizeof(trailer))
     ||  eb_read(b->log_buffer, index, lb, sizeof(*lb)) != sizeof(*lb)
     ||  lb->op < LOGOP_WRITE || lb->op > LOGOP_DELETE
-    ||  (lb->flags & ~EB_LOG_FLAG_UNDO)
+    ||  (lb->flags & ~(EB_LOG_FLAG_UNDO | EB_LOG_FLAG_CONTINUATION))
     ||  lb->offset < 0 || lb->size < 0)
         return -1;
 
@@ -1361,7 +1372,7 @@ enum EditBufferLogResult eb_log_get_snapshot(EditBuffer *b,
 static void eb_addlog_flags(EditBuffer *b, enum LogOperation op,
                             int offset, int size, unsigned int flags)
 {
-    int was_modified, len, size_trailer;
+    int was_modified, size_trailer;
     LogBuffer lb;
     EditBufferCallbackList *l;
 
@@ -1418,15 +1429,23 @@ static void eb_addlog_flags(EditBuffer *b, enum LogOperation op,
             return;
         }
     }
-    /* XXX: better test to limit size */
-    /* Undo inverses must not evict records needed by redo, so they may
-     * briefly grow the log beyond NB_LOGS_MAX. */
-    if (!(flags & EB_LOG_FLAG_UNDO)
-    &&  b->nb_logs >= (NB_LOGS_MAX - 1)) {
-        /* no free space, delete least recent entry */
-        if (eb_log_read_record(b, 0, b->log_new_index, &lb, &len) < 0) {
-            eb_free_log_buffer(b);
-            return;
+    if ((b->save_log & SAVELOG_GROUP) && b->last_log != LOGOP_FREE)
+        flags |= EB_LOG_FLAG_CONTINUATION;
+
+    /* Evict whole undo steps only. An unfinished group or redo inverses
+     * can temporarily grow past the limit. */
+    if (!flags && b->nb_logs >= NB_LOGS_MAX - 1) {
+        int len = 0, next, removed = 0;
+        while (len < b->log_new_index) {
+            if (eb_log_read_record(b, len, b->log_new_index, &lb, &next) < 0) {
+                eb_free_log_buffer(b);
+                return;
+            }
+            if (b->nb_logs - removed < NB_LOGS_MAX - 1
+            &&  !(lb.flags & EB_LOG_FLAG_CONTINUATION))
+                break;
+            removed++;
+            len = next;
         }
         eb_delete(b->log_buffer, 0, len);
         b->log_new_index -= len;
@@ -1435,7 +1454,7 @@ static void eb_addlog_flags(EditBuffer *b, enum LogOperation op,
         b->log_history_min_index = max_int(0, b->log_history_min_index - len);
         if (b->log_current > 1)
             b->log_current -= len;
-        b->nb_logs--;
+        b->nb_logs -= removed;
         b->log_revision++;
     }
 
@@ -1448,7 +1467,7 @@ static void eb_addlog_flags(EditBuffer *b, enum LogOperation op,
     &&  eb_read(b->log_buffer, b->log_new_index - sizeof(lb) - sizeof(int), &lb,
                  sizeof(lb)) == sizeof(lb)
     &&  lb.op == LOGOP_INSERT
-    &&  lb.flags == flags
+    &&  (lb.flags & ~EB_LOG_FLAG_CONTINUATION) == (flags & ~EB_LOG_FLAG_CONTINUATION)
     &&  lb.offset + lb.size == offset) {
         lb.size += size;
         eb_write(b->log_buffer, b->log_new_index - sizeof(lb) - sizeof(int), &lb, sizeof(lb));
@@ -1489,12 +1508,13 @@ static void eb_addlog_flags(EditBuffer *b, enum LogOperation op,
     b->log_revision++;
 }
 
+static int undo_record(EditState *s, int log_end);
+
 void do_undo(EditState *s)
 {
     QEmacsState *qs = s->qs;
     EditBuffer *b = s->b;
-    int log_end, log_index, saved_log;
-    LogBuffer lb;
+    int log_end, more;
 
     if (check_read_only(s))
         return;
@@ -1535,12 +1555,28 @@ void do_undo(EditState *s)
         qe_register_transient_binding(qs, "redo", "r");
     }
 
-    if (eb_log_read_previous(b, log_end, &lb, &log_index) < 0
-    ||  (lb.flags & EB_LOG_FLAG_UNDO)) {
+    do {
+        more = undo_record(s, log_end);
+        log_end = eb_log_applied_end(b);
+    } while (more > 0);
+    if (more < 0) {
         eb_free_log_buffer(b);
         put_error(s, "Malformed undo information");
         return;
     }
+    b->modified = log_end != b->log_saved_index;
+    b->undo_change_count = b->change_count;
+}
+
+static int undo_record(EditState *s, int log_end)
+{
+    EditBuffer *b = s->b;
+    int log_index, saved_log;
+    LogBuffer lb;
+
+    if (eb_log_read_previous(b, log_end, &lb, &log_index) < 0
+    ||  (lb.flags & EB_LOG_FLAG_UNDO))
+        return -1;
 
     /* log_current is 1 + index to have zero as default value */
     b->log_current = log_index + 1;
@@ -1585,15 +1621,15 @@ void do_undo(EditState *s)
         abort();
     }
 
-    b->modified = eb_log_applied_end(b) != b->log_saved_index;
-    b->undo_change_count = b->change_count;
+    return lb.flags & EB_LOG_FLAG_CONTINUATION;
 }
+
+static int redo_record(EditState *s);
 
 void do_redo(EditState *s)
 {
     EditBuffer *b = s->b;
-    int inverse_index, log_index, next, saved_log;
-    LogBuffer inverse, lb;
+    int more;
 
     if (check_read_only(s))
         return;
@@ -1625,6 +1661,25 @@ void do_redo(EditState *s)
     }
     put_status(s, "Redo!");
 
+    do {
+        more = redo_record(s);
+    } while (more > 0);
+    if (more < 0) {
+        eb_free_log_buffer(b);
+        put_error(s, "Malformed undo information");
+        return;
+    }
+    b->last_log = LOGOP_FREE;
+    b->modified = eb_log_applied_end(b) != b->log_saved_index;
+    b->undo_change_count = b->change_count;
+}
+
+static int redo_record(EditState *s)
+{
+    EditBuffer *b = s->b;
+    int inverse_index, log_index, next, saved_log;
+    LogBuffer inverse, lb;
+
     /* go forward in undo stack */
     log_index = b->log_current - 1;
     if (eb_log_read_record(b, log_index, b->log_new_index, &lb, &next) < 0
@@ -1635,11 +1690,8 @@ void do_redo(EditState *s)
     ||  inverse.offset != lb.offset || inverse.size != lb.size
     ||  (lb.op == LOGOP_WRITE && inverse.op != LOGOP_WRITE)
     ||  (lb.op == LOGOP_INSERT && inverse.op != LOGOP_DELETE)
-    ||  (lb.op == LOGOP_DELETE && inverse.op != LOGOP_INSERT)) {
-        eb_free_log_buffer(b);
-        put_error(s, "Malformed undo information");
-        return;
-    }
+    ||  (lb.op == LOGOP_DELETE && inverse.op != LOGOP_INSERT))
+        return -1;
     /* log_current is 1 + index to have zero as default value */
     b->log_current = next + 1;
 
@@ -1695,10 +1747,11 @@ void do_redo(EditState *s)
     if (b->log_current >= inverse_index + 1) {
         /* redone everything */
         b->log_current = 0;
+        return 0;
     }
-    b->last_log = LOGOP_FREE;
-    b->modified = eb_log_applied_end(b) != b->log_saved_index;
-    b->undo_change_count = b->change_count;
+    if (eb_log_read_record(b, next, inverse_index, &lb, &log_index) < 0)
+        return -1;
+    return lb.flags & EB_LOG_FLAG_CONTINUATION;
 }
 
 /************************************************************/
