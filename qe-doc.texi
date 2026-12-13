@@ -263,6 +263,12 @@ M-%                     : query-replace
 M-r                     : replace-string
 @end example
 
+In ordinary searches, one or more spaces match a run of spaces, tabs,
+newlines, hyphens or underscores.  For example, @code{get name} finds
+@code{get_name}.  Toggle this with @kbd{M-s SPC} during incremental search,
+or prefix a search string with @code{[Literal] } to match spaces literally.
+Replacement, regular expression and hexadecimal searches do not expand spaces.
+
 @section Paragraph / case handling
 
 @example

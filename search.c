@@ -50,8 +50,9 @@ void *lre_realloc(void *opaque, void *ptr, size_t size) {
 #define SEARCH_FLAG_HEX        0x0010
 #define SEARCH_FLAG_UNIHEX     0x0020
 #define SEARCH_FLAG_HEX_MASK   0x0030
-#define SEARCH_FLAG_MASK       0x003f
 #define SEARCH_FLAG_WRAPPED    0x0040
+#define SEARCH_FLAG_LITERAL    0x0080  /* do not expand spaces */
+#define SEARCH_FLAG_HIGHLIGHT  0x0100  /* match may extend past display line */
 #define SEARCH_FLAG_ACTIVE     0x1000
 
 /* should separate search string length and number of match positions */
@@ -73,6 +74,7 @@ struct ISearchState {
     int saved_y_disp;
     int start_dir;
     int quoting;
+    unsigned int prefix_key;
     int dir;
     int pos;  /* position in search_u32_steps */
     unsigned int search_u32_steps[SEARCH_STEPS];
@@ -85,6 +87,16 @@ static ModeDef isearch_mode;
 
 /* XXX: should store to screen */
 static ISearchState global_isearch_state;
+
+static int search_separator(char32_t c)
+{
+    return c == ' ' || c == '-' || c == '_' || c == '\t' || c == '\n';
+}
+
+static int search_lax_whitespace(int flags)
+{
+    return !(flags & (SEARCH_FLAG_LITERAL | SEARCH_FLAG_HEX_MASK | SEARCH_FLAG_REGEX));
+}
 
 static int eb_search(EditBuffer *b, int dir, int flags,
                      int start_offset, int end_offset,
@@ -113,6 +125,8 @@ static int eb_search(EditBuffer *b, int dir, int flags,
        Return `-1` if search was aborted.
      */
     int total_size = b->total_size;
+    int lax = search_lax_whitespace(flags);
+    int limit, failed_start = -1;
     int offset = start_offset, offset1, offset2, offset3, pos;
     char32_t c, c2;
 
@@ -265,6 +279,7 @@ static int eb_search(EditBuffer *b, int dir, int flags,
     }
 #endif
 
+    limit = (flags & SEARCH_FLAG_HIGHLIGHT) ? total_size : end_offset;
     for (offset1 = offset;;) {
         if (dir < 0) {
             if (offset == 0)
@@ -285,30 +300,62 @@ static int eb_search(EditBuffer *b, int dir, int flags,
         /* Get first char separately to compute offset1 */
         c = eb_nextc(b, offset, &offset1);
 
+        /* A run of spaces matches [-_ \t\n]+. Remember the last expansion
+         * so literal separators after it (as in "a -b") still match. */
+        int retry = -1, resume = 0, best_end = -1;
         pos = 0;
         for (offset2 = offset1;;) {
+            int matched = 1;
             c2 = buf[pos++];
-            if (c != c2) {
-                if (!(flags & SEARCH_FLAG_IGNORECASE)
-                ||  qe_wtoupper(c) != qe_wtoupper(c2))
+            if (lax && c2 == ' ') {
+                int leading = (pos == 1);
+                if (!search_separator(c))
                     break;
-            }
-            if (pos >= len) {
-                if (flags & SEARCH_FLAG_WORD) {
-                    /* check for word boundaries */
-                    if (qe_isword(eb_prevc(b, offset, &offset3))
-                    ||  qe_isword(eb_nextc(b, offset2, &offset3)))
-                        break;
+                while (pos < len && buf[pos] == ' ')
+                    pos++;
+                if (pos == len || !search_separator(buf[pos])) {
+                    /* Do not rescan a long leading run for each candidate. */
+                    if (leading && dir < 0 && !(flags & SEARCH_FLAG_WORD)) {
+                        int adjacent = (offset2 == failed_start);
+                        failed_start = offset;
+                        if (adjacent)
+                            break;
+                    }
+                    while (offset2 < limit && search_separator(eb_peekc(b, offset2)))
+                        offset2 = eb_next(b, offset2);
+                    if (leading && !(flags & SEARCH_FLAG_WORD))
+                        offset1 = offset2;
+                    retry = -1;
+                } else {
+                    retry = offset2;
+                    resume = pos;
                 }
-                if (dir >= 0 || offset2 <= start_offset) {
-                    *found_offset = offset;
-                    *found_end = offset2;
-                    return 1;
-                }
+            } else if (c != c2 && (!(flags & SEARCH_FLAG_IGNORECASE)
+                                || qe_wtoupper(c) != qe_wtoupper(c2))) {
+                matched = 0;
+            } else if (retry >= 0 && !search_separator(c)) {
+                retry = -1;
             }
-            if (offset2 >= total_size)
+            if (!matched || pos >= len) {
+                if (matched && (!(flags & SEARCH_FLAG_WORD)
+                ||  (!qe_isword(eb_prevc(b, offset, &offset3))
+                  && !qe_isword(eb_nextc(b, offset2, &offset3)))))
+                    best_end = offset2;
+                /* A literal suffix such as the '-' in "a -" can match at
+                 * several positions. Keep the longest valid expansion. */
+                if (retry < 0 || retry >= limit || !search_separator(eb_peekc(b, retry)))
+                    break;
+                offset2 = retry = eb_next(b, retry);
+                pos = resume;
+            }
+            if (offset2 >= limit)
                 break;
             c = eb_nextc(b, offset2, &offset2);
+        }
+        if (best_end >= 0) {
+            *found_offset = offset;
+            *found_end = best_end;
+            return 1;
         }
     }
 }
@@ -366,6 +413,7 @@ static struct search_tags {
     { "[Exact] ",   SEARCH_FLAG_EXACTCASE,  SEARCH_FLAG_CASE_MASK },
     { "[Regex] ",   SEARCH_FLAG_REGEX,      SEARCH_FLAG_REGEX     },
     { "[Word] ",    SEARCH_FLAG_WORD,       SEARCH_FLAG_WORD      },
+    { "[Literal] ", SEARCH_FLAG_LITERAL,    SEARCH_FLAG_LITERAL   },
 };
 
 static int search_string_get_flags(const char *str, int flags, const char **endp) {
@@ -753,6 +801,10 @@ void isearch_toggle_case_fold(EditState *s) {
     isearch_cycle_flags(s, SEARCH_FLAG_CASE_MASK);
 }
 
+static void isearch_toggle_lax_whitespace(EditState *s) {
+    isearch_cycle_flags(s, SEARCH_FLAG_LITERAL);
+}
+
 void isearch_toggle_hex(EditState *s) {
     isearch_cycle_flags(s, SEARCH_FLAG_HEX_MASK);
 }
@@ -822,7 +874,7 @@ static void isearch_exit(EditState *s, int key) {
 static void isearch_key(QEmacsState *qs, void *opaque, int key) {
     ISearchState *is = opaque;
     EditState *s;
-    unsigned int keys[1] = { key };
+    unsigned int keys[2];
 
     if (!is || !(s = qe_check_window(qs, &is->s))) {
         qe_ungrab_keys(qs);
@@ -836,7 +888,19 @@ static void isearch_key(QEmacsState *qs, void *opaque, int key) {
             isearch_printing_char(s, key);
         }
     } else {
-        KeyDef *kd = qe_find_binding(keys, 1, isearch_mode.first_key, 1);
+        int n = 0;
+        KeyDef *kd;
+        if (is->prefix_key)
+            keys[n++] = is->prefix_key;
+        keys[n++] = key;
+        is->prefix_key = 0;
+        kd = qe_find_binding(keys, n, isearch_mode.first_key, 0);
+        if (kd && kd->nb_keys > n) {
+            is->prefix_key = key;
+            return;
+        }
+        if (!kd && n == 2)
+            kd = qe_find_binding(&keys[1], 1, isearch_mode.first_key, 1);
         if (kd) {
             exec_command(s, kd->cmd, NO_ARG, key);
         } else {
@@ -980,11 +1044,27 @@ void isearch_colorize_matches(EditState *s, char32_t *buf, int len,
 
     char_offset = eb_get_char_offset(b, offset_start);
     offset_end = eb_goto_char(b, char_offset + len);
-    offset = 0;
-    if (char_offset > is->search_u32_len + 1)
-        offset = eb_goto_char(b, char_offset - is->search_u32_len - 1);
+    /* A match starting on an earlier line may span an arbitrarily long
+     * separator run. Count each such run as one search character. */
+    offset = offset_start;
+    int lax = 0, separator = 0;
+    if (search_lax_whitespace(search_flags)) {
+        for (int i = 0; i < is->search_u32_len; i++) {
+            if (is->search_u32[i] == ' ') {
+                lax = 1;
+                break;
+            }
+        }
+    }
+    for (int left = is->search_u32_len + 1; offset > 0 && left > 0;) {
+        char32_t c = eb_prevc(b, offset, &offset);
+        int sep = lax && search_separator(c);
+        if (!sep || !separator)
+            left--;
+        separator = sep;
+    }
 
-    while (eb_search(b, 1, search_flags, offset, offset_end,
+    while (eb_search(b, 1, search_flags | SEARCH_FLAG_HIGHLIGHT, offset, offset_end,
                      is->search_u32, is->search_u32_len, NULL, NULL,
                      &found_offset, &found_end) > 0) {
         int line, start, stop, i;
@@ -1110,7 +1190,7 @@ static void query_replace_run(QueryReplaceState *is)
                                         is->replace_str, is->search_flags);
 
     for (;;) {
-        if (eb_search(s->b, 1, is->search_flags,
+        if (eb_search(s->b, 1, is->search_flags | SEARCH_FLAG_LITERAL,
                       is->found_offset, s->b->total_size,
                       is->search_u32, is->search_u32_len,
                       NULL, NULL, &is->found_offset, &is->found_end) <= 0) {
@@ -1356,6 +1436,9 @@ void do_search_string(EditState *s, const char *search_str, int mode)
 
     /* get the flags from search_str */
     flags = search_string_get_flags(search_str, SEARCH_FLAG_DEFAULT, &search_str);
+    /* Line operations must not silently span multiple lines. */
+    if (mode > CMD_SEARCH_FORWARD)
+        flags |= SEARCH_FLAG_LITERAL;
     search_u32_len = search_to_u32(search_u32, countof(search_u32), search_str, flags);
     /* empty string matches */
     if (search_u32_len <= 0)
@@ -1586,6 +1669,9 @@ static const CmdDef isearch_commands[] = {
     CMD2( "isearch-toggle-case-fold", "M-c, C-c",
           "toggle search case-sensitivity",
            isearch_toggle_case_fold, ES, "")
+    CMD2( "isearch-toggle-lax-whitespace", "M-s SPC",
+          "Toggle flexible space matching",
+           isearch_toggle_lax_whitespace, ES, "")
     CMD2( "isearch-toggle-hex", "M-C-b",
           "toggle normal/hex/unihex searching",
            isearch_toggle_hex, ES, "")
