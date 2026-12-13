@@ -9699,6 +9699,8 @@ EditState *insert_window_left(EditBuffer *b, int width, int flags)
     return e_new;
 }
 
+#endif
+
 /* return a window on the side of window 's' */
 EditState *find_window(EditState *s, int key, EditState *def)
 {
@@ -9742,7 +9744,6 @@ void do_find_window(EditState *s, int key)
     }
     qs->active_window = find_window(s, key, s);
 }
-#endif
 
 /* Give a good guess to the user for the next buffer */
 static EditBuffer *predict_switch_to_buffer(EditState *s)
@@ -12615,7 +12616,7 @@ static const CmdDef basic_commands[] = {
     CMD2( "tabulate", "TAB",
           "Insert a TAB or spaces according to indent-tabs-mode",
           do_tabulate, ESi, "p")
-    CMD2( "untabulate", "S-TAB",
+    CMD2( "untabulate", "",
           "Decrease indentation by one tab width",
           do_untabulate, ES, "*")
     //CMD2( "space", "SPC", "Insert a space", do_space, ESi, "*" "P")
@@ -12696,7 +12697,7 @@ static const CmdDef basic_commands[] = {
     CMD0( "beginning-of-line", "C-a, home, S-home",
           "Move point to the beginning of the line",
           do_bol)
-    CMD0( "back-to-indentation", "",
+    CMD0( "back-to-indentation", "M-m",
           "Move point to the first non-whitespace character on the current line",
           do_bol_nspace)
     CMD0( "end-of-line", "C-e, end, S-end",
@@ -12734,7 +12735,7 @@ static const CmdDef basic_commands[] = {
     CMD2( "kill-line", "C-k",
           "Kill to the end of line",
           do_kill_line, ESi, "P")
-    CMD2( "kill-whole-line", "M-k", // should be C-S-Backspace
+    CMD2( "kill-whole-line", "C-S-DEL",
           "Kill the line at point",
           do_kill_whole_line, ESi, "p")
     CMD2( "kill-beginning-of-line", "",
@@ -12773,7 +12774,7 @@ static const CmdDef basic_commands[] = {
           do_find_file, ESsi,
           "#" "s{Find file: }[file]|file|"
           "v", 0) /* u? */
-    CMD3( "find-file-other-window", "C-x M-f",
+    CMD3( "find-file-other-window", "C-x 4 f, C-x 4 C-f, C-x M-f",
           "Load a file into a new buffer and/or display it in a new window",
           do_find_file_other_window, ESsi,
           "#" "s{Find file: }[file]|file|"
@@ -12813,10 +12814,10 @@ static const CmdDef basic_commands[] = {
           do_kill_buffer, ESsi,
           "#" "s{Kill buffer: }[buffer]|buffer|"
           "v", 0)
-    CMD2( "next-buffer", "C-x C-right",
+    CMD2( "next-buffer", "C-x right, C-x C-right",
           "Switch to the next buffer",
           do_buffer_navigation, ESi, "#" "p")
-    CMD2( "previous-buffer", "C-x C-left",
+    CMD2( "previous-buffer", "C-x left, C-x C-left",
           "Switch to the previous buffer",
           do_buffer_navigation, ESi, "#" "q")
     CMD0( "toggle-read-only", "C-x C-q, C-c %",
@@ -12958,7 +12959,7 @@ static const CmdDef basic_commands[] = {
     /*---------------- Window handling ----------------*/
 
     /* should merge these functions */
-    CMD2( "other-window", "C-x o",
+    CMD2( "other-window", "C-x o, S-TAB",
           "Move the focus to another window",
           do_other_window, ESi, "#" "p")
     CMD2( "next-window", "C-x n",
@@ -12974,18 +12975,20 @@ static const CmdDef basic_commands[] = {
     CMD1( "center-cursor", "M-C-l",
           "Center the window contents at point",
           do_center_cursor, 1)
-    CMD3( "find-window-up", "C-x up",
+#endif
+    CMD3( "find-window-up", "C-c k, C-x up",
           "Move the focus to the window above the current one",
           do_find_window, ESi, "#" "v", KEY_UP)
-    CMD3( "find-window-down", "C-x down",
+    CMD3( "find-window-down", "C-c j, C-x down",
           "Move the focus to the window below the current one",
           do_find_window, ESi, "#" "v", KEY_DOWN)
-    CMD3( "find-window-left", "C-x left",
+    CMD3( "find-window-left", "C-c h",
           "Move the focus to the window to the left of the current one",
           do_find_window, ESi, "#" "v", KEY_LEFT)
-    CMD3( "find-window-right", "C-x right",
+    CMD3( "find-window-right", "C-c l",
           "Move the focus to the window to the right of the current one",
           do_find_window, ESi, "#" "v", KEY_RIGHT)
+#ifndef CONFIG_TINY
     CMD2( "scroll-left", "C-x <, C-pagedown, M-[",
           "Shift the window contents to the left",
           do_scroll_left_right, ESi, "q")
@@ -13141,7 +13144,7 @@ static const CmdDef basic_commands[] = {
     CMD0( "undo", "C-x u, C-_, C-/, f9",
           "Undo the last change",
           do_undo)
-    CMD0( "redo", "C-x r, C-x C-_, C-x C-/, f10",
+    CMD0( "redo", "M-C-_, C-x r, C-x C-_, C-x C-/, f10",
           "Redo the last change undone",
           do_redo)
 
@@ -13172,7 +13175,7 @@ static const CmdDef basic_commands[] = {
     CMD2( "global-linum-mode", "",
           "Control the display of line numbers in the left gutter for all buffers",
           do_global_linum_mode, ESi, "P")
-    CMD2( "linum-mode", "C-x RET l, C-c l",
+    CMD2( "linum-mode", "C-x RET l",
           "Control the display of line numbers in the left gutter for the current buffer",
           do_linum_mode, ESi, "P")
     CMD2( "toggle-line-numbers", "",    /* for compatibility with previous versions */
@@ -13209,7 +13212,7 @@ static const CmdDef basic_commands[] = {
     CMD3( "set-auto-mode", "",
           "Select the best mode",
           do_set_next_mode, ESi, "#" "v", 0)
-    CMD2( "set-next-mode", "M-m",
+    CMD2( "set-next-mode", "",
           "Select the next mode appropriate for the current buffer",
           do_set_next_mode, ESi, "#" "p")
     CMD2( "set-previous-mode", "",
