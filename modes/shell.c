@@ -3443,13 +3443,11 @@ static void shell_delete_bytes(EditState *e, int offset, int size)
     }
 }
 
-static void do_shell_newline(EditState *e)
+static void finish_shell_newline(EditState *e)
 {
     if (e->interactive) {
         struct timespec ts;
 
-        if (qe_save_buffers(e->qs, SBF_EXAMINE))
-            return;
         shell_write_char(e, '\r');
         /* give the process a chance to handle the input */
         ts.tv_sec = 0;
@@ -3460,6 +3458,14 @@ static void do_shell_newline(EditState *e)
     }
     /* reset offset to scan errors and matches from */
     set_error_offset(e->b, e->offset);
+}
+
+static void do_shell_newline(EditState *e)
+{
+    if (e->interactive)
+        qe_save_some_buffers(e, 0, finish_shell_newline);
+    else
+        finish_shell_newline(e);
 }
 
 static void do_shell_intr(EditState *e)
@@ -3931,7 +3937,7 @@ static void do_compile(EditState *s, const char *cmd)
     if (s->flags & (WF_POPUP | WF_MINIBUF))
         return;
 
-    if (qe_save_buffers(s->qs, SBF_EXAMINE))
+    if (qe_save_all_buffers(s->qs) < 0)
         return;
 
     get_default_path(s->b, s->offset, curpath, sizeof curpath);
