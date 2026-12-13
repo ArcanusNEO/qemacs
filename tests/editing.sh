@@ -28,6 +28,38 @@ check pop.txt 'one\ntwo\noriginal\n' 'one\ntwo\none\noriXginal\n' \
 check region.txt 'abc' 'abcab' \
     +eval 'set_mark_command()' +eval 'forward_char(2)' +eval 'copy_region()' \
     +eval 'end_of_buffer()' +eval 'yank()'
+check mixed-pop.txt 'one\ntwo\n' 'one\none\ntwXo\n' \
+    +eval 'copy_region()' +eval 'next_line()' +eval 'set_mark_command()' \
+    +eval 'forward_char(2)' +eval 'copy_region()' +eval 'yank()' \
+    +eval 'yank_pop()' +eval 'self_insert_command(88)'
+
+# Dispatch actual key sequences, including conflicts with old bindings.
+check line-key.txt 'one\ntwo\n' 'two\n' \
+    +eval 'define_kbd_macro("probe", "C-S-DEL", "")' +eval 'probe()'
+if test "$1" = qe; then
+    check sentence.txt 'Foo Bar.  Hello.\nnext\n' 'Foo   Hello.\nnext\n' \
+        +eval 'forward_char(4)' +eval 'define_kbd_macro("probe", "M-k", "")' +eval 'probe()'
+fi
+check keys.txt '   abc' 'Y   Xabc' \
+    +eval 'define_kbd_macro("probe", "C-x 3 S-TAB M-m X S-TAB Y", "")' +eval 'probe()'
+check completion.txt '   abc' '   Xabc' \
+    +eval 'define_kbd_macro("probe", "M-x B A C K - T O - I TAB RET X", "")' +eval 'probe()'
+check keep.txt abc XYabc \
+    +eval 'define_kbd_macro("probe", "X C-x k", "")' +eval 'probe()' \
+    +eval 'define_kbd_macro("decline", "n Y", "")' +eval 'decline()'
+check discard.txt abc abc \
+    +eval 'define_kbd_macro("probe", "X C-x k", "")' +eval 'probe()' \
+    +eval 'define_kbd_macro("accept", "y", "")' +eval 'accept()'
+
+# Copy 121 lines and cycle to the oldest surviving entry after wraparound.
+awk 'BEGIN { for (i = 0; i < 121; i++) print i }' > "$dir/ring.txt"
+awk 'BEGIN { for (i = 0; i < 121; i++) print "copy_region()\nnext_line()"
+             print "yank()"
+             for (i = 1; i < 120; i++) print "yank_pop()" }' > "$dir/ring.qe"
+{ cat "$dir/ring.txt"; echo 1; } > "$dir/expected"
+"$QE" -q -nw -c utf-8 "$dir/ring.txt" +load "$dir/ring.qe" \
+    +eval 'save_buffer()' +eval 'exit_qemacs(1)' </dev/null >/dev/null
+diff -u "$dir/expected" "$dir/ring.txt"
 
 check words.txt 'getHTTPResponseCode' 'getResponseCode' \
     +eval 'forward_word(2)' +eval 'backward_kill_word()'
@@ -62,6 +94,14 @@ check revert-undo-twice.txt 'xyz\n' 'xyz\n' \
 check cancel.txt abc Xabc \
     +eval 'define_kbd_macro("cancel", "C-g", "")' \
     +eval 'self_insert_command(88)' +eval 'revert_buffer()' +eval 'cancel()'
+# Answer an outstanding revert after its buffer has been killed. The
+# replacement window's edits must survive the stale confirmation.
+printf keep > "$dir/vanished.txt"
+check survivor.txt abc Xabc \
+    +eval 'self_insert_command(88)' +eval "find_file(\"$dir/vanished.txt\")" \
+    +eval 'revert_buffer()' +eval 'kill_buffer("vanished.txt")' \
+    +eval 'switch_to_buffer("survivor.txt")' \
+    +eval 'define_kbd_macro("answer", "y", "")' +eval 'answer()'
 
 # Mark the navigated position with X. Edits eight positions apart merge
 # on both sides of the newer edit; nine positions apart they stay distinct.
@@ -128,6 +168,8 @@ check windows.txt abc '        abc' \
     +eval 'other_window()' +eval 'beginning_of_buffer()' +eval 'tabulate()'
 
 if test "$1" = qe && test "$2" = yes; then
+    check module.cjs abc Xabc \
+        +eval 'if (mode_name == "Javascript") self_insert_command(88)'
     for ext in java py; do
         check "four.$ext" abc 4422abc \
             +eval 'self_insert_command(tab_width + 48)' \
