@@ -570,6 +570,9 @@ int eb_delete_chars(EditBuffer *b, int offset, int n);
 int eb_delete_glyphs(EditBuffer *b, int offset, int n);
 int eb_goto_pos(EditBuffer *b, int line1, int col1);
 int eb_get_pos(EditBuffer *b, int *line_ptr, int *col_ptr, int offset);
+int eb_get_visual_column(EditBuffer *b, int start, int end);
+int eb_offset_at_visual_column(EditBuffer *b, int start, int end,
+                               int target, int *spaces);
 int eb_goto_char(EditBuffer *b, int pos);
 int eb_get_char_offset(EditBuffer *b, int offset);
 int eb_delete_range(EditBuffer *b, int p1, int p2);

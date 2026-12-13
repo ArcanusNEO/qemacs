@@ -2940,7 +2940,7 @@ static void do_duplicate(EditState *s, int n)
     eb_free(&b);
 }
 
-static int get_visual_column(EditBuffer *b, int start, int end)
+int eb_get_visual_column(EditBuffer *b, int start, int end)
 {
     int col = 0, offset, offset1, tw;
     char32_t c;
@@ -2956,8 +2956,8 @@ static int get_visual_column(EditBuffer *b, int start, int end)
     return col;
 }
 
-static int offset_at_visual_column(EditBuffer *b, int start, int end,
-                                   int target, int *spaces)
+int eb_offset_at_visual_column(EditBuffer *b, int start, int end,
+                               int target, int *spaces)
 {
     int col = 0, next_col, offset, offset1, tw;
     char32_t c;
@@ -3005,7 +3005,7 @@ static void do_copy_from_above(EditState *s, int n)
         return;
 
     bol = eb_goto_bol(s->b, s->offset);
-    target = get_visual_column(s->b, bol, s->offset);
+    target = eb_get_visual_column(s->b, bol, s->offset);
     start = bol;
     for (;;) {
         if (start <= 0) {
@@ -3023,7 +3023,7 @@ static void do_copy_from_above(EditState *s, int n)
             break;
     }
 
-    start = offset_at_visual_column(s->b, start, end, target, &spaces);
+    start = eb_offset_at_visual_column(s->b, start, end, target, &spaces);
     if (n != NO_ARG) {
         if (spaces > n)
             spaces = n;
