@@ -1467,19 +1467,8 @@ static inline void cp_set_style1(QETermStyle *p, int style) {
 
 /* buffer examination */
 
-typedef struct QESaveBufferState {
-    int modified;
-#define SBF_EXAMINE   1  // modified buffers should be examined
-#define SBF_CONFIRM   2  // command execution should be confirmed if modified
-    int flags : 16;
-#define SBS_ASK       1
-#define SBS_SAVE      2
-#define SBS_NOSAVE    3
-    int state : 16;
-    EditBuffer *b;
-} QESaveBufferState;
-
-int qe_save_buffers(QEmacsState *qs, int flags);
+int qe_save_all_buffers(QEmacsState *qs);
+void qe_save_some_buffers(EditState *s, int confirm, void (*done)(EditState *s));
 
 /* input.c */
 
@@ -1599,8 +1588,10 @@ enum {
     CBF_OPEN_FAILED = -2,   // cannot open the file
     CBF_NO_ACCESS = -1,     // access failed
     CBF_SAME = 0,           // same size and time
+    CBF_MISSING,            // new or deleted file, may be created on save
     CBF_SAME_CONTENTS,      // same contents (time updated)
     CBF_APPENDED,           // file data was appended
+    CBF_CHANGED,
     CBF_PROMPT,
     //CBF_ABORT,            // abort command
     //CBF_IGNORE,           // file modifications ignored
@@ -1611,6 +1602,7 @@ enum {            // check_buffer_file mode values
     CBF_CHECK,
     CBF_MODIFY,
     CBF_SAVE,
+    CBF_VERIFY,   /* report conflicts without grabbing the keyboard */
 };
 int qe_check_buffer_file(EditBuffer *b, int mode);
 

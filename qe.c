@@ -79,47 +79,44 @@ static int free_everything;
 
 /* buffer examination */
 
-enum { SB_OK = 0, SB_SUSPEND = 1, SB_ABORTED = 2 };
-
-static int save_buffers_request_flags;
-static int save_buffers_request_completed;
-
-int qe_save_buffers(QEmacsState *qs, int flags)
+static int needs_save(EditBuffer *b)
 {
-    EditBuffer *b;
-    int modified = 0;
+    return b->modified && b->filename[0]
+        && !(b->flags & (BF_SYSTEM | BF_DIRED | BF_SHELL));
+}
 
-    /* command was previously suspended */
-    if (flags && save_buffers_request_completed)
-        return SB_OK;
+static int save_checked(EditBuffer *b)
+{
+    EditState *s = b->qs->active_window;
+    int status = qe_check_buffer_file(b, CBF_VERIFY);
 
-    for (b = qs->first_buffer; b != NULL; b = b->next) {
-        if (b->modified && b->filename[0] != '\0'
-        &&  !(b->flags & (BF_SYSTEM | BF_DIRED | BF_SHELL))) {
-            modified = 1;
-            break;
-        }
+    if (status == CBF_CHANGED) {
+        put_error(s, "%s changed on disk; save it explicitly", b->filename);
+        return -1;
     }
-
-    if (!modified)
-        return SB_OK;
-
-    if (flags & (SBF_EXAMINE | SBF_CONFIRM)) {
-        save_buffers_request_flags = flags;
-        return SB_SUSPEND;
+    if (status == CBF_OPEN_FAILED || status == CBF_NO_ACCESS) {
+        put_error(s, "Could not compare %s", b->filename);
+        return -1;
     }
+    if (eb_save_buffer(b) < 0) {
+        put_error(s, "Could not write %s", b->filename);
+        return -1;
+    }
+    return 0;
+}
 
-    /* synchronous saving is requested */
+static int save_remaining(EditBuffer *b)
+{
     for (; b != NULL; b = b->next) {
-        if (!b->modified || b->filename[0] == '\0'
-        ||  (b->flags & (BF_SYSTEM | BF_DIRED | BF_SHELL)))
-            continue;
-
-        if (eb_save_buffer(b) < 0)
-            return SB_ABORTED;
+        if (needs_save(b) && save_checked(b) < 0)
+            return -1;
     }
+    return 0;
+}
 
-    return SB_OK;
+int qe_save_all_buffers(QEmacsState *qs)
+{
+    return save_remaining(qs->first_buffer);
 }
 
 /* mode handling */
@@ -6362,7 +6359,6 @@ typedef struct ExecCmdState {
     unsigned char args_type[MAX_CMD_ARGS];
     CmdArg args[MAX_CMD_ARGS];
     char default_input[512]; /* default input if none given */
-    QESaveBufferState ss[1];
 } ExecCmdState;
 
 /* Signature based dispatcher.
@@ -6642,8 +6638,6 @@ void exec_command(EditState *s, const CmdDef *d, int argval, int key)
     es->nb_args++;
     es->ptype = argdesc;
 
-    save_buffers_request_completed = 0;
-
     parse_arguments(es);
 }
 
@@ -6686,45 +6680,69 @@ void qe_command_complete(QEmacsState *qs, const QECommandSnapshot *snapshot)
     qs->last_cmd_func = qs->this_cmd_func;
 }
 
+/* Keep the continuation with the prompt. A QEScript call does not run
+ * through the interactive command dispatcher and must work the same way. */
+typedef struct SaveRequest {
+    EditState *window;
+    EditBuffer *target, *current;
+    void (*done)(EditState *s);
+    int confirm;
+} SaveRequest;
+
+static EditBuffer *next_modified_file(EditBuffer *b)
+{
+    while (b && !needs_save(b))
+        b = b->next;
+    return b;
+}
+
+static void finish_save_request(QEmacsState *qs, void *opaque, int yes)
+{
+    SaveRequest *req = opaque;
+    if (yes && req->done && qe_check_window(qs, &req->window)
+    &&  req->window->b == req->target)
+        req->done(req->window);
+    qe_free(&req);
+}
+
+static void ask_next_save(QEmacsState *qs, SaveRequest *req);
+
 static void cmd_save_buffer_key(QEmacsState *qs, void *opaque, int ch)
 {
-    ExecCmdState *es = opaque;
-    EditBuffer *b;
+    SaveRequest *req = opaque;
+    EditBuffer *b = qe_check_buffer(qs, &req->current);
 
-    if (!es || !(b = qe_check_buffer(qs, &es->ss->b))) {
-        qe_ungrab_keys(qs);    // XXX: free grab data
-        put_error(qs->active_window, "&Deleted");
+    if (!b || !qe_check_window(qs, &req->window) || req->window->b != req->target) {
+        qe_ungrab_keys(qs);
+        put_error(qs->active_window, "Command target no longer exists");
+        qe_free(&req);
         return;
     }
 
     switch (ch) {
     case 'y':
     case ' ':
-        /* save buffer */
-        goto do_save;
+    case '!':
+    case '.':
+        qe_ungrab_keys(qs);
+        if ((needs_save(b) && save_checked(b) < 0)
+        ||  (ch == '!' && save_remaining(b->next) < 0)) {
+            qe_free(&req);
+            return;
+        }
+        req->current = (ch == '!' || ch == '.') ? NULL : b->next;
+        break;
     case 'n':
     case KEY_DELETE:
-        es->ss->modified = 1;
-        break;
     case 'q':
     case KEY_RET:
     case KEY_LF:
-        es->ss->state = SBS_NOSAVE;
-        es->ss->modified = 1;
-        break;
-    case '!':
-        /* save all buffers */
-        es->ss->state = SBS_SAVE;
-        goto do_save;
-    case '.':
-        /* save current and exit */
-        es->ss->state = SBS_NOSAVE;
-    do_save:
-        eb_save_buffer(b);
+        qe_ungrab_keys(qs);
+        req->current = (ch == 'n' || ch == KEY_DELETE) ? b->next : NULL;
         break;
     case KEY_CTRL('g'):
-        /* abort */
-        qe_ungrab_keys(qs); // XXX: free grab data
+        qe_ungrab_keys(qs);
+        qe_free(&req);
         put_error(qs->active_window, "&Quit");
         return;
     default:
@@ -6732,21 +6750,52 @@ static void cmd_save_buffer_key(QEmacsState *qs, void *opaque, int ch)
         return;
     }
 
-    es->ss->b = b->next;
-    parse_arguments(es);
+    ask_next_save(qs, req);
 }
 
-static void cmd_save_buffer_confirm_cb(QEmacsState *qs, void *opaque, int yes)
+static void ask_next_save(QEmacsState *qs, SaveRequest *req)
 {
-    ExecCmdState *es = opaque;
-    if (yes) {
-        es->ss->flags &= ~SBF_EXAMINE;
-        save_buffers_request_completed = 1;
-        parse_arguments(es);
+    req->current = next_modified_file(req->current);
+    if (req->current) {
+        qe_stop_macro(qs);
+        qe_grab_keys(qs, cmd_save_buffer_key, req);
+        put_status(req->window, "?&Save file %s? (y, n, !, ., q) ", req->current->filename);
+    } else if (req->confirm && next_modified_file(qs->first_buffer)) {
+        qe_confirm(req->window, "Modified buffers exist; proceed anyway?", finish_save_request, req);
     } else {
-        save_buffers_request_completed = 0;
-        free_cmd(&es);
+        finish_save_request(qs, req, 1);
     }
+}
+
+void qe_save_some_buffers(EditState *s, int confirm, void (*done)(EditState *s))
+{
+    EditBuffer *first = next_modified_file(s->qs->first_buffer);
+    SaveRequest *req;
+
+    if (!first) {
+        if (done)
+            done(s);
+        else
+            put_status(s, "(No files need saving)");
+        return;
+    }
+    req = qe_mallocz(SaveRequest);
+    if (!req)
+        return;
+    req->window = s;
+    req->target = s->b;
+    req->current = first;
+    req->confirm = confirm;
+    req->done = done;
+    ask_next_save(s->qs, req);
+}
+
+static void do_save_some_buffers(EditState *s, int argval)
+{
+    if (argval == NO_ARG)
+        qe_save_some_buffers(s, 0, NULL);
+    else
+        qe_save_all_buffers(s->qs);
 }
 
 static EditState *exec_cmd_target(ExecCmdState *es)
@@ -6861,40 +6910,6 @@ static void parse_arguments(ExecCmdState *es)
         }
     }
 
-    if (es->ss->flags & SBF_EXAMINE) {
-       /* scan each buffer and ask to save it if it was modified */
-        while (es->ss->b != NULL) {
-            EditBuffer *b = es->ss->b;
-            if (b->modified && b->filename[0] != '\0'
-            &&  !(b->flags & (BF_SYSTEM | BF_DIRED | BF_SHELL))) {
-                switch (es->ss->state) {
-                case SBS_ASK:
-                    qe_stop_macro(qs);
-                    qe_grab_keys(qs, cmd_save_buffer_key, es);
-                    put_status(s, "?&Save file %s? (y, n, !, ., q) ", b->filename);
-                    return;
-                case SBS_NOSAVE:
-                    es->ss->modified = 1;
-                    break;
-                case SBS_SAVE:
-                    eb_save_buffer(b);
-                    break;
-                }
-            }
-            es->ss->b = es->ss->b->next;
-        }
-        qe_ungrab_keys(qs);
-
-        /* now optionally ask for confirmation then execute */
-        if (es->ss->modified && (es->ss->flags & SBF_CONFIRM)) {
-            qe_confirm(s, "Modified buffers exist; proceed anyway?", cmd_save_buffer_confirm_cb, es);
-            qe_display(qs);
-            return;
-        }
-        es->ss->flags &= ~SBF_EXAMINE;
-        put_status(s, "");
-    }
-
     /* all arguments are parsed: we can now execute the command */
     /* if not taken as argument, argval is handled as repetition count.
        A negative or zero count prevents executing the command, unless it
@@ -6927,8 +6942,7 @@ static void parse_arguments(ExecCmdState *es)
         call_func(d->sig, d->action, es->nb_args, es->args, es->args_type);
         qs->ec = ec;
 
-        /* asynchronous signal received */
-        if (save_buffers_request_flags)
+        if (qs->key_ctx.grab_key_cb)
             break;
 
         if (s != qs->active_window || s->b != this_buffer) {
@@ -6940,19 +6954,6 @@ static void parse_arguments(ExecCmdState *es)
         }
         /* CG: This doesn't work if the function needs input */
         /* CG: Should test for abort condition */
-    }
-
-    if (save_buffers_request_flags) {
-        es->ss->flags = save_buffers_request_flags;
-        save_buffers_request_flags = 0;
-        save_buffers_request_completed = 1;
-
-        es->ss->b = qs->first_buffer;
-        es->ss->state = SBS_ASK;
-        es->ss->modified = 0;
-
-        parse_arguments(es);
-        return;
     }
 
     elapsed_time = get_clock_ms() - qs->cmd_start_time;
@@ -10687,15 +10688,14 @@ void do_save_buffer(EditState *s)
 {
     int status = qe_check_buffer_file(s->b, CBF_SAVE);
 
-    if (status == CBF_OPEN_FAILED) {
+    if (status == CBF_OPEN_FAILED || status == CBF_NO_ACCESS) {
         put_error(s, "Could not compare %s", s->b->filename);
         return;
     }
     if (status == CBF_PROMPT)
         return;
 
-    if (!s->b->modified) {
-        /* CG: This behaviour bugs me! */
+    if (!s->b->modified && status != CBF_MISSING) {
         put_status(s, "(No changes need to be saved)");
         return;
     }
@@ -10863,7 +10863,12 @@ int qe_check_buffer_file(EditBuffer *b, int mode)
     if (b->data_type && b->data_type != &raw_data_type)
         return CBF_NOT_RAW;
 
-    if (stat(b->filename, &st) < 0 || !S_ISREG(st.st_mode))
+    if (stat(b->filename, &st) < 0) {
+        if (errno == ENOENT && *b->filename)
+            return CBF_MISSING;
+        return CBF_NO_ACCESS;
+    }
+    if (!S_ISREG(st.st_mode))
         return CBF_NO_ACCESS;
 
     if (eb_same_file_stat(b, &st))
@@ -10926,6 +10931,8 @@ int qe_check_buffer_file(EditBuffer *b, int mode)
         fclose(fp);
     }
     // file contents differs
+    if (mode == CBF_VERIFY)
+        return CBF_CHANGED;
     qe_stop_macro(qs);
 
     // XXX: should open a popup with information and key description
@@ -10954,23 +10961,22 @@ static void do_suspend_qemacs(EditState *s, int argval)
         sp->dpy.dpy_suspend(sp);
 }
 
-void do_exit_qemacs(EditState *s, int argval)
+static void finish_exit_qemacs(EditState *s)
 {
     QEmacsState *qs = s->qs;
-
-    if (argval != NO_ARG) {
-        url_exit(qs->up);
-        return;
-    }
-
-    if (qe_save_buffers(qs, SBF_EXAMINE | SBF_CONFIRM))
-        return;
-
 #ifdef CONFIG_SESSION
     if (use_session_file)
         do_save_session(qs->active_window, 0);
 #endif
     url_exit(qs->up);
+}
+
+void do_exit_qemacs(EditState *s, int argval)
+{
+    if (argval != NO_ARG)
+        url_exit(s->qs->up);
+    else
+        qe_save_some_buffers(s, 1, finish_exit_qemacs);
 }
 
 /*----------------*/
@@ -12940,6 +12946,9 @@ static const CmdDef basic_commands[] = {
     CMD2( "revert-buffer", "",
           "Replace the current buffer with the contents of its visited file",
           do_revert_buffer, ES, "#")
+    CMD2( "save-some-buffers", "C-x s",
+          "Ask which modified files to save; with a prefix save all",
+          do_save_some_buffers, ESi, "#P")
     CMD0( "save-buffer", "C-x C-s",
           "Save the buffer contents to the associated file if modified",
           do_save_buffer) /* u? */

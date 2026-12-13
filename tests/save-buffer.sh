@@ -61,6 +61,60 @@ edit +eval 'self_insert_command(65)' +eval 'save_buffer()' +eval 'undo()' \
      +eval 'self_insert_command(67)' +eval 'undo()' +eval 'save_buffer()'
 printf Btest | cmp - "$file"
 
+# write-file changes the destination even if the write fails. Undo to
+# the original text must still leave it eligible for a batch save.
+edit +eval 'self_insert_command(65)' +eval "write_file(\"$dir/missing/out\")" \
+     +eval 'undo()' +eval "set_visited_file_name(\"$dir/retry\", \"n\")" \
+     +eval 'save_some_buffers(1)'
+printf test | cmp - "$dir/retry"
+
+# Rename the file out from under its buffer. Explicit saves recreate
+# even a clean file; batch saves should accept a missing modified file.
+removed_file() {
+    edit +eval "$1" +eval 'switch_to_buffer("renamer")' \
+         +eval "set_visited_file_name(\"$file\", \"n\")" \
+         +eval "set_visited_file_name(\"$dir/gone\", \"y\")" \
+         +eval 'switch_to_buffer("test.txt")' +eval "$2"
+    printf test | cmp - "$dir/gone"
+}
+removed_file 'beginning_of_buffer()' 'save_buffer()'
+printf test | cmp - "$file"
+removed_file 'self_insert_command(65)' 'save_some_buffers(1)'
+printf Atest | cmp - "$file"
+removed_file 'self_insert_command(66)' 'save_buffer()'
+printf Btest | cmp - "$file"
+
+# Exercise the key dispatcher and single-key save prompts, newest file first.
+batch() {
+    printf old > "$dir/second"
+    edit +eval 'self_insert_command(65)' \
+        +eval "find_file(\"$dir/second\")" +eval 'self_insert_command(66)' \
+        +eval 'define_kbd_macro("ask", "C-x s", "")' +eval 'ask()' \
+        +eval "define_kbd_macro(\"reply\", \"$1\", \"\")" +eval 'reply()' \
+        +eval "define_kbd_macro(\"nextreply\", \"${2-}\", \"\")" +eval 'nextreply()'
+}
+# Each new prompt deliberately stops keyboard macro replay.
+batch n '!'
+printf Atest | cmp - "$file"
+printf old | cmp - "$dir/second"
+batch '.'
+printf test | cmp - "$file"
+printf Bold | cmp - "$dir/second"
+batch '!'
+printf Atest | cmp - "$file"
+printf Bold | cmp - "$dir/second"
+batch 'C-g'
+printf test | cmp - "$file"
+printf old | cmp - "$dir/second"
+
+# Changing the visited name must not carry over the old file's timestamp.
+printf keep > "$dir/conflict"
+touch -r "$file" "$dir/conflict"
+run_qe +eval 'self_insert_command(65)' \
+    +eval "set_visited_file_name(\"$dir/conflict\", \"n\")" \
+    +eval 'save_some_buffers(1)'
+printf keep | cmp - "$dir/conflict"
+
 # A short write must leave the original intact, including below the
 # mmap threshold. Ignore SIGXFSZ so write() reports the failure.
 file=$dir/small.txt
