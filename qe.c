@@ -977,9 +977,47 @@ int word_left(EditState *s, int w) {
     return s->offset = eb_word_left(s->b, w, s->offset);
 }
 
+/* Use the same boundary in both directions: get|HTTP|Response|Code.
+ * Look past the capital to distinguish an acronym from a new word. */
+static int subword_boundary(EditBuffer *b, char32_t left, char32_t right, int after)
+{
+    char32_t next;
+
+    if (!qe_iswupper(right))
+        return 0;
+    if (qe_iswlower(left) || qe_isdigit(left))
+        return 1;
+    next = eb_peekc(b, after);
+    return qe_iswupper(left) && (qe_iswlower(next) || qe_isdigit(next));
+}
+
+static int move_subword(EditBuffer *b, int offset, int dir)
+{
+    char32_t prev = 0;
+    int pos, after = offset;
+
+    while (dir > 0 ? offset < b->total_size : offset > 0) {
+        char32_t c = dir > 0 ? eb_nextc(b, offset, &pos) : eb_prevc(b, offset, &pos);
+        if (!qe_isword(c) || c == '_') {
+            if (prev)
+                break;
+        } else {
+            if (prev && (dir > 0 ? subword_boundary(b, prev, c, pos)
+                                 : subword_boundary(b, c, prev, after)))
+                break;
+            prev = c;
+            after = offset;
+        }
+        offset = pos;
+    }
+    return offset;
+}
+
 void text_move_word_left_right(EditState *s, int dir)
 {
-    if (dir > 0) {
+    if (s->qs->global_subword_mode) {
+        s->offset = move_subword(s->b, s->offset, dir);
+    } else if (dir > 0) {
         word_right(s, 1);
         word_right(s, 0);
     } else {
@@ -3698,6 +3736,10 @@ static void update_setting(EditState *s, const char *name, int *pval, int argval
 
 static void do_line_number_mode(EditState *s, int argval) {
     update_setting(s, "line-number-mode", &s->qs->line_number_mode, argval);
+}
+
+static void do_global_subword_mode(EditState *s, int argval) {
+    update_setting(s, "global-subword-mode", &s->qs->global_subword_mode, argval);
 }
 
 static void do_column_number_mode(EditState *s, int argval) {
@@ -12681,6 +12723,9 @@ static const CmdDef basic_commands[] = {
     CMD2( "forward-char", "C-f, right, S-right",
           "Move to the next character",
           do_left_right, ESi, "p")
+    CMD2( "global-subword-mode", "",
+          "Toggle movement and killing at capitalized parts of words",
+          do_global_subword_mode, ESi, "P")
     CMD2( "backward-word", "M-b, C-left, M-left, C-S-left, M-S-left",
           "Move to the beginning of the word on or before point",
           do_word_left_right, ESi, "q")
@@ -13373,6 +13418,7 @@ static int qe_init(QEmacsState *qs, int argc, char **argv)
     qs->argv = argv;
 
     qs->hilite_region = 1;
+    qs->global_subword_mode = 1;
     qs->line_number_mode = 1;
     qs->column_number_mode = 1;
     qs->shell_mode_auto_interactive = 1;
