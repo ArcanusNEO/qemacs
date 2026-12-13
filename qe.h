@@ -496,6 +496,10 @@ struct EditBuffer {
     int file_ignore;         /* disable qe_check_buffer_file */
     mode_t file_mode;        /* unix file mode */
     time_t file_mtime;       /* file last modification time */
+    long file_mtime_nsec;
+    dev_t file_device;
+    ino_t file_inode;
+    int file_stat_valid;
     off_t file_size;         /* file size at load time */
     const char name[MAX_BUFFERNAME_SIZE];     /* buffer name */
     const char filename[MAX_FILENAME_SIZE];   /* file name */
@@ -601,6 +605,8 @@ int eb_save_buffer(EditBuffer *b);
 
 int eb_set_buffer_name(EditBuffer *b, const char *name1);
 void eb_set_filename(EditBuffer *b, const char *filename);
+void eb_record_file_stat(EditBuffer *b, const struct stat *st);
+int eb_same_file_stat(EditBuffer *b, const struct stat *st);
 
 int eb_add_callback(EditBuffer *b, EditBufferCallback cb, void *opaque, int arg);
 void eb_free_callback(EditBuffer *b, EditBufferCallback cb, void *opaque);

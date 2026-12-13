@@ -2721,10 +2721,44 @@ static void raw_buffer_close(qe__unused__ EditBuffer *b)
     /* nothing to do */
 }
 
+static long file_mtime_nsec(const struct stat *st)
+{
+#if defined(__APPLE__)
+    return st->st_mtimespec.tv_nsec;
+#elif defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__)
+    return st->st_mtim.tv_nsec;
+#else
+    return 0;
+#endif
+}
+
+void eb_record_file_stat(EditBuffer *b, const struct stat *st)
+{
+    b->file_mtime = st->st_mtime;
+    b->file_mtime_nsec = file_mtime_nsec(st);
+    b->file_size = st->st_size;
+    b->file_device = st->st_dev;
+    b->file_inode = st->st_ino;
+    b->file_stat_valid = 1;
+}
+
+int eb_same_file_stat(EditBuffer *b, const struct stat *st)
+{
+    return b->file_stat_valid && b->file_mtime == st->st_mtime
+        && b->file_mtime_nsec == file_mtime_nsec(st)
+        && b->file_size == st->st_size
+        && b->file_device == st->st_dev && b->file_inode == st->st_ino;
+}
+
 /* Associate a buffer with a file and rename it to match the
    filename. Find a unique buffer name */
 void eb_set_filename(EditBuffer *b, const char *filename)
 {
+    if (!strequal(filename, b->filename)) {
+        b->file_stat_valid = 0;
+        b->file_size = 0;
+        b->file_mtime = 0;
+    }
     pstrcpy(unconst(char *)b->filename, sizeof(b->filename), filename);
     eb_set_buffer_name(b, get_basename(filename));
 }
@@ -3531,10 +3565,8 @@ int eb_save_buffer(EditBuffer *b)
     if (st_mode != -1)
         chmod(filename, st_mode & 0777);
 #endif
-    if (stat(filename, &st) == 0) {
-        b->file_mtime = st.st_mtime;
-        b->file_size = st.st_size;
-    }
+    if (stat(filename, &st) == 0)
+        eb_record_file_stat(b, &st);
     eb_set_modified(b, 0);
     return ret;
 }
