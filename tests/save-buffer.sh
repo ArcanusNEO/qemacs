@@ -256,11 +256,30 @@ if test ! -w "$dir/locked"; then
     { printf AB; cat "$dir/expected"; } | cmp - "$dir/snapshot"
 
     file=$dir/readonly.txt
-    printf keep > "$file"
-    chmod 0444 "$file"
-    run_qe +eval 'toggle_read_only()' +eval 'self_insert_command(65)' \
-           +eval 'save_buffer()'
-    printf keep | cmp - "$file"
+    for inhibit in 1 0; do
+        rm -f "$file"
+        printf keep > "$file"
+        chmod 0444 "$file"
+        for answer in n y; do
+            run_qe +eval "backup_inhibited = $inhibit" \
+                   +eval 'toggle_read_only()' +eval 'self_insert_command(65)' \
+                   +eval 'define_kbd_macro("save", "C-x C-s", "")' +eval 'save()' \
+                   +eval "define_kbd_macro(\"reply\", \"$answer\", \"\")" +eval 'reply()'
+            test "$(ls -ld "$file" | cut -c2-10)" = 'r--r--r--'
+            if test "$answer" = n; then
+                printf keep | cmp - "$file"
+            else
+                printf Akeep | cmp - "$file"
+            fi
+        done
+    done
+    # A failed batch save during exit must leave the editor and edits live.
+    run_qe +eval 'toggle_read_only()' +eval 'self_insert_command(88)' \
+           +eval 'define_kbd_macro("quit", "C-x C-c", "")' +eval 'quit()' \
+           +eval 'define_kbd_macro("reply", "!", "")' +eval 'reply()' \
+           +eval 'mark_whole_buffer()' +eval "write_region(\"$dir/after-exit\")"
+    printf XAkeep | cmp - "$dir/after-exit"
+    printf Akeep | cmp - "$file"
 fi
 
 # With a writable directory but a different owner, fchown fails. Check

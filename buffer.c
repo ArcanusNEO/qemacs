@@ -2628,7 +2628,8 @@ static int raw_buffer_save_in_place(EditBuffer *b, int start, int end,
 /* Prefer a sibling temporary file. Only permission failures specific to
  * replacement may fall back to writing the original inode. */
 static int raw_buffer_replace(EditBuffer *b, int start, int end,
-                              const char *filename, const struct stat *st)
+                              const char *filename, const struct stat *st,
+                              int overwrite_protected)
 {
     char tmp[MAX_FILENAME_SIZE];
     char *target;
@@ -2638,7 +2639,7 @@ static int raw_buffer_replace(EditBuffer *b, int start, int end,
     target = realpath(filename, NULL);
     if (!target)
         return -1;
-    if (access(target, W_OK) < 0
+    if ((!overwrite_protected && access(target, W_OK) < 0)
     ||  snprintf(tmp, sizeof(tmp), "%.*s.qe-XXXXXX",
                  (int)get_basename_offset(target), target) >= ssizeof(tmp))
         goto done;
@@ -2683,7 +2684,8 @@ static int raw_buffer_replace(EditBuffer *b, int start, int end,
  * return bytes written or -1 if error
  */
 static int raw_buffer_save_mode(EditBuffer *b, int start, int end,
-                                const char *filename, int create_mode)
+                                const char *filename, int create_mode,
+                                int overwrite_protected)
 {
     int fd, ret, flags = O_WRONLY | O_CREAT | O_TRUNC;
 
@@ -2692,7 +2694,7 @@ static int raw_buffer_save_mode(EditBuffer *b, int start, int end,
 
     if (stat(filename, &st) == 0) {
         if (S_ISREG(st.st_mode))
-            return raw_buffer_replace(b, start, end, filename, &st);
+            return raw_buffer_replace(b, start, end, filename, &st, overwrite_protected);
         flags = O_WRONLY;
     } else {
         if (errno != ENOENT)
@@ -2713,7 +2715,7 @@ static int raw_buffer_save_mode(EditBuffer *b, int start, int end,
 
 static int raw_buffer_save(EditBuffer *b, int start, int end, const char *filename)
 {
-    return raw_buffer_save_mode(b, start, end, filename, 0666);
+    return raw_buffer_save_mode(b, start, end, filename, 0666, 0);
 }
 
 static void raw_buffer_close(qe__unused__ EditBuffer *b)
@@ -3521,7 +3523,7 @@ int eb_write_buffer(EditBuffer *b, int start, int end, const char *filename)
 /* Save buffer contents to buffer associated file, handle backups,
  * return bytes written or -1 if error
  */
-int eb_save_buffer(EditBuffer *b)
+int eb_save_buffer_flags(EditBuffer *b, int overwrite_protected)
 {
     int ret, st_mode, backed_up = 0;
     char buf1[MAX_FILENAME_SIZE];
@@ -3534,8 +3536,11 @@ int eb_save_buffer(EditBuffer *b)
     filename = b->filename;
     /* get old file permission */
     st_mode = -1;
-    if (stat(filename, &st) == 0)
+    if (stat(filename, &st) == 0) {
         st_mode = st.st_mode;
+        if (S_ISREG(st_mode) && !overwrite_protected && access(filename, W_OK) < 0)
+            return -1;
+    }
 
     if (!b->qs->backup_inhibited
     &&  strlen(filename) < MAX_FILENAME_SIZE - 1) {
@@ -3545,8 +3550,10 @@ int eb_save_buffer(EditBuffer *b)
         }
     }
 
-    if (backed_up && st_mode != -1 && b->data_type == &raw_data_type)
-        ret = raw_buffer_save_mode(b, 0, b->total_size, filename, st_mode & 0777);
+    if (b->data_type == &raw_data_type)
+        ret = raw_buffer_save_mode(b, 0, b->total_size, filename,
+                                   backed_up && st_mode != -1 ? st_mode & 0777 : 0666,
+                                   overwrite_protected);
     else
         ret = b->data_type->buffer_save(b, 0, b->total_size, filename);
     if (ret < 0) {
@@ -3569,6 +3576,11 @@ int eb_save_buffer(EditBuffer *b)
         eb_record_file_stat(b, &st);
     eb_set_modified(b, 0);
     return ret;
+}
+
+int eb_save_buffer(EditBuffer *b)
+{
+    return eb_save_buffer_flags(b, 0);
 }
 
 /* invalidate buffer raw data */
