@@ -1039,16 +1039,9 @@ int qe_get_word(EditState *s, char *buf, int buf_size,
     out = buf_init(&outbuf, buf, buf_size);
 
     /* XXX: the qe_isword pattern should depend on the current mode */
-    if (qe_isword(eb_nextc(b, offset, &offset1))) {
-        while (qe_isword(eb_prevc(b, offset, &offset1))) {
-            offset = offset1;
-        }
-    } else {
-        while ((offset = offset1) < b->total_size) {
-            if (!qe_isword(eb_nextc(b, offset, &offset1)))
-                break;
-        }
-    }
+    /* Include the word immediately before point, even at end of buffer. */
+    while (qe_isword(eb_prevc(b, offset, &offset1)))
+        offset = offset1;
     while (offset < b->total_size) {
         if (!qe_isword(c = eb_nextc(b, offset, &offset1)))
             break;

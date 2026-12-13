@@ -1928,8 +1928,9 @@ static int strtokey1(const char **pp)
     /* should return KEY_NONE at end and KEY_UNKNOWN if unrecognized */
     p = *pp;
 
-    /* scan for separator */
-    for (p1 = p; *p1 && *p1 != ' ' && !(*p1 == ',' && p1[1] == ' '); p1++)
+    /* A comma at the start of a key (including after M-) is the key
+     * itself. Only a subsequent comma can separate alternative bindings. */
+    for (p1 = p; *p1 && *p1 != ' ' && !(p1 > p && *p1 == ',' && p1[1] == ' '); p1++)
         continue;
 
     for (i = 0; i < countof(keycodes); i++) {

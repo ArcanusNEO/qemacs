@@ -1061,6 +1061,11 @@ struct CmdDefArray {
     int allocated;
 };
 
+typedef struct TagLocation {
+    EditBuffer *buffer;
+    int offset;
+} TagLocation;
+
 struct QEmacsState {
     QEditScreen *screen;
     URLState *up;
@@ -1086,6 +1091,8 @@ struct QEmacsState {
     EditBuffer **buffer_cache;
     int buffer_cache_size;
     int buffer_cache_len;
+    TagLocation tag_stack[32];
+    int tag_stack_next;
 #endif
     EditBuffer *trace_buffer;
     int trace_flags;
