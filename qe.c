@@ -270,9 +270,9 @@ void mode_complete(CompleteState *cp, CompleteFunc enumerate) {
     ModeDef *m;
 
     for (m = qs->first_mode; m != NULL; m = m->next) {
-        (*enumerate)(cp, m->name, CT_GLOB);
+        (*enumerate)(cp, m->name, CT_IGLOB);
         if (m->alt_name && !strequal(m->name, m->alt_name))
-            (*enumerate)(cp, m->alt_name, CT_GLOB);
+            (*enumerate)(cp, m->alt_name, CT_IGLOB);
     }
 }
 
@@ -283,18 +283,25 @@ static CompletionDef mode_completion = {
 
 /* commands handling */
 
-const CmdDef *qe_find_cmd(QEmacsState *qs, const char *cmd_name)
+static const CmdDef *find_command(QEmacsState *qs, const char *cmd_name, int ignore_case)
 {
-    const CmdDef *d;
+    const CmdDef *d, *match = NULL;
     int i, j;
 
     for (i = 0; i < qs->cmd_array_count; i++) {
         for (j = qs->cmd_array[i].count, d = qs->cmd_array[i].array; j-- > 0; d++) {
             if (strequal(cmd_name, d->name))
                 return d;
+            if (ignore_case && !match && !strcasecmp(cmd_name, d->name))
+                match = d;
         }
     }
-    return NULL;
+    return match;
+}
+
+const CmdDef *qe_find_cmd(QEmacsState *qs, const char *cmd_name)
+{
+    return find_command(qs, cmd_name, 0);
 }
 
 void command_complete(CompleteState *cp, CompleteFunc enumerate) {
@@ -304,7 +311,7 @@ void command_complete(CompleteState *cp, CompleteFunc enumerate) {
 
     for (i = 0; i < qs->cmd_array_count; i++) {
         for (j = qs->cmd_array[i].count, d = qs->cmd_array[i].array; j-- > 0; d++) {
-            (*enumerate)(cp, d->name, CT_GLOB);
+            (*enumerate)(cp, d->name, CT_IGLOB);
         }
     }
 }
@@ -4423,7 +4430,7 @@ static void style_name_complete(CompleteState *cp, CompleteFunc enumerate) {
 
     stp = qe_styles;
     for (i = 0; i < QE_STYLE_NB; i++, stp++) {
-        (*enumerate)(cp, stp->name, CT_GLOB);
+        (*enumerate)(cp, stp->name, CT_IGLOB);
     }
 }
 
@@ -4441,7 +4448,7 @@ QEStyleDef *find_style(const char *name, int *index)
 
     stp = qe_styles;
     for (i = 0; i < QE_STYLE_NB; i++, stp++) {
-        if (strequal(stp->name, name)) {
+        if (!strcasecmp(stp->name, name)) {
             if (index)
                 *index = i;
             return stp;
@@ -6985,7 +6992,7 @@ void do_execute_command(EditState *s, const char *cmd, int argval)
     const CmdDef *d;
 
     /* XXX: should test for '(' and '=' and evaluate script instead */
-    d = qe_find_cmd(s->qs, cmd);
+    d = find_command(s->qs, cmd, 1);
     if (d) {
         exec_command(s, d, argval, 0);
     } else {
@@ -8956,7 +8963,11 @@ void do_minibuffer_complete(EditState *s, int type, int key, int argval) {
         if (p)
             match_len = p - outputs[0]->str;
     }
-    if (match_len > cs.len) {
+    /* A unique match may only correct the case of the typed name. */
+    if (match_len > cs.len
+    ||  (count == 1 && match_len == cs.len
+         && memcmp(outputs[0]->str, cs.current, cs.len)
+         && !qe_memicmp(outputs[0]->str, cs.current, cs.len))) {
         /* add the possible chars */
         // XXX: potential UTF-8 issue?
         // XXX: replace the completed part, not necessarily at the start (use mark?)
@@ -8965,7 +8976,7 @@ void do_minibuffer_complete(EditState *s, int type, int key, int argval) {
         eb_replace(s->b, cs.start, cs.end - cs.start, outputs[0]->str, match_len);
         s->offset = cs.start + match_len;
         mb->completion_end = s->offset;
-        if (type == COMPLETION_OTHER) {
+        if (type == COMPLETION_OTHER && match_len > cs.len) {
             /* mark the region with extra common characters */
             do_mark_region(s, cs.start + match_len, cs.start + cs.len);
         }
