@@ -311,6 +311,7 @@ C-b, left               : backward-char
 C-f, right              : forward-char
 M-b, C-left             : backward-word
 M-f, C-right            : forward-word
+M-m                     : back-to-indentation
 M-p                     : goto-last-change
 M-n                     : goto-last-change-reverse
 M-v, prior              : scroll-down
@@ -330,6 +331,10 @@ RET                     : newline
 C-o                     : open-line
 M-o                     : delete-horizontal-space
 </pre></div>
+
+<p>Word motion and word kills stop at subwords by default, e.g.,
+<code>get|HTTP|Response|Code</code>. Use <code>M-x global-subword-mode</code> to
+toggle this behavior. The kill ring holds the last 120 entries.</p>
 
 <p><code>goto-last-change</code> visits the most recent edit in the current
 buffer and then progressively older edits when repeated.
@@ -365,6 +370,8 @@ C-x C-x                 : exchange-point-and-mark
 C-x h                   : mark-whole-buffer
 M-C-w                   : append-next-kill
 C-k                     : kill-line
+M-k                     : kill-sentence
+C-S-DEL                 : kill-whole-line
 C-w                     : kill-region
 M-w                     : copy-region
 M-\                     : duplicate-dwim
@@ -409,17 +416,36 @@ characters copied.</p>
 
 <div class="example">
 <pre class="example">C-x C-f                 : find-file
+C-x 4 f, C-x 4 C-f      : find-file-other-window
+C-x C-r                 : find-file-read-only
+C-x 4 r                 : find-file-read-only-other-window
 C-x C-v                 : find-alternate-file
 C-x i                   : insert-file
 C-x C-s                 : save-buffer
+C-x s                   : save-some-buffers
 C-x C-w                 : write-file
 C-x w                   : write-region
 C-x b                   : switch-to-buffer
+C-x 4 b                 : switch-to-buffer-other-window
+C-x left, C-x right     : previous-buffer, next-buffer
+C-x x r                 : rename-buffer
 C-x k                   : kill-current-buffer
 C-x C-b                 : list-buffers
 C-x C-q                 : toggle-read-only
 M-~                     : not-modified
 </pre></div>
+
+<p><kbd>C-x C-s</kbd> asks for a file name when saving a modified unnamed buffer.
+Press <kbd>RET</kbd> to accept the buffer name, or <kbd>C-g</kbd> to cancel. If a
+visited file was deleted, <kbd>C-x C-s</kbd> recreates it even without new edits.</p>
+
+<p>Use <code>M-x kill-buffer</code> to choose a buffer by name and
+<code>M-x revert-buffer</code> to reload the current file. Answer confirmations
+with a single <kbd>y</kbd> or <kbd>n</kbd>, or cancel with <kbd>C-g</kbd>.</p>
+
+<p><kbd>C-x s</kbd> asks about each modified file. Use <kbd>!</kbd> to save all
+remaining files, <kbd>.</kbd> to save just this one and stop, or <kbd>q</kbd> to
+stop. <kbd>C-u C-x s</kbd> saves all modified files without asking.</p>
 
 <hr>
 <a name="Search-and-replace"></a>
@@ -500,6 +526,7 @@ C-x C-u                 : upcase-region
 C-u                     : numeric-argument
 C-g                     : abort
 C-x u, C-_              : undo
+C-M-_                   : redo
 C-x (                   : start-kbd-macro
 C-x )                   : end-kbd-macro
 C-x e                   : call-last-kbd-macro
@@ -525,7 +552,9 @@ C-x e                   : call-last-kbd-macro
 <h2 class="section">3.9 Window handling</h2>
 
 <div class="example">
-<pre class="example">C-x o                   : other-window
+<pre class="example">C-x o, S-TAB            : other-window
+C-c h, C-c l            : find-window-left, find-window-right
+C-c j, C-c k            : find-window-down, find-window-up
 C-x n                   : next-window
 C-x p                   : previous-window
 C-x 0                   : delete-window
@@ -608,10 +637,14 @@ C-x C-\                 : switch-input-method
 
 <div class="example">
 <pre class="example">C-x RET RET             : shell
-C-x C-e                 : compile
+C-F5, C-x C-e           : compile
+F5                      : recompile
 C-x C-p                 : previous-error
 C-x C-n                 : next-error
 </pre></div>
+
+<p>Compilation saves modified files first and stops if a save fails or
+the file has conflicting changes on disk.</p>
 
 <hr>
 <a name="Miscellaneous"></a>
@@ -721,6 +754,9 @@ directory and replaces the target after a successful write. This follows
 symbolic links but leaves other hard links pointing to the old contents.
 The replacement keeps the owner, group and access permissions. On Linux,
 it also keeps user extended attributes and the file&rsquo;s access control list.
+After making a write-protected file&rsquo;s buffer editable, use <kbd>C-x C-s</kbd>
+and confirm replacement. Batch saves stop at a write-protected file.
+New files use the usual creation permissions subject to the process umask.
 </p>
 <p>If permissions prevent creating or installing the temporary file or
 preserving ownership, QEmacs writes the existing file in place, provided

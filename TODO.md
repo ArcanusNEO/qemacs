@@ -57,9 +57,6 @@ This is the TODO list for qemacs
 * synced virtual buffers with restricted range
 * unsynced virtual buffers with restricted range and specific mode/charset
 * implement `narrow_start̀` and `narrow_end`
-* `save-some-buffers` command on `C-x s`: save modified file-visiting buffers, asks user about each one.
-* `rename-buffer` on `C-x x r`
-* `revert-buffer`: replace current buffer text with the text of the visited file on disk.
 
 ## Files
 
@@ -76,15 +73,9 @@ This is the TODO list for qemacs
 * [Idea] save file to non existent path -> create path.
 * [Idea] find-file: gist:snippet
 * Missing commands:
-  * `revert-file` on `C-x C-r`
-  * `reload-file` on `C-x C-r`
   * `find-file-existing`
   * `find-other-frame` on `C-x 5 f`, `C-x 5 C-f`
-  * `find-other-window` on `C-x 4 f`, `C-x 4 C-f`
-  * `find-other-read-only` on `C-x C-r`
   * `find-file-read-only-other-frame` on `C-x 5 r`
-  * `find-file-read-only-other-window` on `C-x 4 r`
-  * `save-modified-buffers` on `C-x s`
   * `find-file`: should support scp syntax for remote loading
 * avoid error in new file
 * actually load file in `find-file-noselect`
