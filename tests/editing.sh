@@ -44,6 +44,23 @@ check keys.txt '   abc' 'Y   Xabc' \
     +eval 'define_kbd_macro("probe", "C-x 3 S-TAB M-m X S-TAB Y", "")' +eval 'probe()'
 check completion.txt '   abc' '   Xabc' \
     +eval 'define_kbd_macro("probe", "M-x B A C K - T O - I TAB RET X", "")' +eval 'probe()'
+check search.txt 'get_-USER\t\nname!' 'get_-USER\t\nnameX!' \
+    +eval 'search_forward("get  user name")' +eval 'self_insert_command(88)'
+check reverse-search.txt 'a_b a---b' 'a_b Xa---b' \
+    +eval 'end_of_buffer()' +eval 'search_backward("a -b")' +eval 'self_insert_command(88)'
+check greedy.txt 'a---x' 'a---Xx' \
+    +eval 'search_forward("a -")' +eval 'self_insert_command(88)'
+check reverse-incremental.txt 'a b a__b' 'a b Xa__b' \
+    +eval 'define_kbd_macro("probe", "M-> C-r a SPC b RET X", "")' +eval 'probe()'
+check incremental.txt 'a_b a b' 'a_bX a b' \
+    +eval 'define_kbd_macro("probe", "C-s a SPC b RET X", "")' +eval 'probe()'
+check literal.txt 'a_b a b' 'a_b a bX' \
+    +eval 'define_kbd_macro("probe", "C-s a SPC b M-s SPC RET X", "")' +eval 'probe()'
+check bounded.txt 'ab a_b' 'ab aX_b' \
+    +eval 'forward_char(4)' +eval 'search_backward("a b")' +eval 'self_insert_command(88)'
+check spaces.txt 'a__b a b' 'a__b a bX' \
+    +eval 'search_forward("[Literal] a b")' +eval 'self_insert_command(88)'
+check replace.txt 'ab a_b a b' 'ab a_b X' +eval 'replace_string("a b", "X")'
 check keep.txt abc XYabc \
     +eval 'define_kbd_macro("probe", "X C-x k", "")' +eval 'probe()' \
     +eval 'define_kbd_macro("decline", "n Y", "")' +eval 'decline()'
