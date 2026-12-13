@@ -6721,21 +6721,17 @@ static void cmd_save_buffer_key(QEmacsState *qs, void *opaque, int ch)
     parse_arguments(es);
 }
 
-static void cmd_save_buffer_confirm_cb(void *opaque, char *reply, CompletionDef *completion)
+static void cmd_save_buffer_confirm_cb(QEmacsState *qs, void *opaque, int yes)
 {
     ExecCmdState *es = opaque;
-    if (!reply)
-        goto fail;
-    if (reply[0] == 'y' || reply[0] == 'Y') {
+    if (yes) {
         es->ss->flags &= ~SBF_EXAMINE;
         save_buffers_request_completed = 1;
         parse_arguments(es);
     } else {
-    fail:
         save_buffers_request_completed = 0;
         free_cmd(&es);
     }
-    qe_free(&reply);
 }
 
 static EditState *exec_cmd_target(ExecCmdState *es)
@@ -6875,9 +6871,7 @@ static void parse_arguments(ExecCmdState *es)
 
         /* now optionally ask for confirmation then execute */
         if (es->ss->modified && (es->ss->flags & SBF_CONFIRM)) {
-            qe_stop_macro(qs);
-            minibuffer_edit(s, NULL, "Modified buffers exist; proceed anyway? (yes or no) ",
-                            NULL, NULL, cmd_save_buffer_confirm_cb, es);
+            qe_confirm(s, "Modified buffers exist; proceed anyway?", cmd_save_buffer_confirm_cb, es);
             qe_display(qs);
             return;
         }
@@ -7842,6 +7836,31 @@ void qe_ungrab_keys(QEmacsState *qs)
     if (qs->defining_macro) {
         qs->nb_macro_keys_run = qs->nb_macro_keys;
     }
+}
+
+static void confirm_key(QEmacsState *qs, void *opaque, int key)
+{
+    QEConfirmFunc *cb = qs->key_ctx.confirm;
+    int yes = key == 'y' || key == 'Y';
+
+    if (!yes && key != 'n' && key != 'N' && key != KEY_CTRL('g')) {
+        dpy_sound_bell(qs->screen);
+        return;
+    }
+    qs->key_ctx.confirm = NULL;
+    qe_ungrab_keys(qs);
+    if (key == KEY_CTRL('g'))
+        put_error(qs->active_window, "&Quit");
+    cb(qs, opaque, yes);
+}
+
+void qe_confirm(EditState *s, const char *prompt, QEConfirmFunc *cb, void *opaque)
+{
+    QEmacsState *qs = s->qs;
+    qe_stop_macro(qs);
+    qe_grab_keys(qs, confirm_key, opaque);
+    qs->key_ctx.confirm = cb;
+    put_status(s, "?&%s (y or n) ", prompt);
 }
 
 /* init qe key handling context */
@@ -9896,34 +9915,12 @@ void do_not_modified(EditState *s, int argval)
     eb_set_modified(s->b, argval != NO_ARG);
 }
 
-static void kill_buffer_confirm_cb(void *opaque, char *reply, CompletionDef *completion)
+static void kill_buffer_confirm_cb(QEmacsState *qs, void *opaque, int yes)
 {
     EditBuffer *b = opaque;
-    int yes_replied;
-
-    if (!reply)
-        return;
-    yes_replied = strequal(reply, "yes");
-    qe_free(&reply);
-    if (!yes_replied)
-        return;
-    qe_kill_buffer(b->qs, b);
-}
-
-static void kill_process_confirm_cb(void *opaque, char *reply, CompletionDef *completion)
-{
-    QEModeData *md = opaque;
-    int yes_replied;
-
-    if (!reply)
-        return;
-    yes_replied = strequal(reply, "yes");
-    qe_free(&reply);
-    if (!yes_replied)
-        return;
-
-    md->mode->mode_free(md->b, md);
-    qe_kill_buffer(md->qs, md->b);
+    /* eb_free also runs the shell's mode_free hook. */
+    if (yes && qe_check_buffer(qs, &b))
+        qe_kill_buffer(qs, b);
 }
 
 void do_kill_buffer(EditState *s, const char *bufname, int force)
@@ -9942,26 +9939,26 @@ void do_kill_buffer(EditState *s, const char *bufname, int force)
         probe_data.b = b;
         m = qe_find_mode(qs, "shell", 0);
         if (m && m->mode_probe(m, &probe_data)) {
-            QEModeData *md = qe_get_buffer_mode_data(b, m, NULL);
             snprintf(buf, sizeof(buf),
-                     "A %s process is running; kill it? (yes or no) ",
-                     s->caption ? s->caption : "shell");
-            minibuffer_edit(s, NULL, buf, NULL, NULL,
-                            kill_process_confirm_cb, md);
+                     "A process is running in %s; kill it?", bufname);
+            qe_confirm(s, buf, kill_buffer_confirm_cb, b);
         } else {
             /* if modified and associated to a filename, then ask */
             if (!force && b->modified
             &&  !(b->flags & (BF_DIRED | BF_SHELL)) && b->filename[0] != '\0') {
-                qe_stop_macro(qs);
                 snprintf(buf, sizeof(buf),
-                         "Buffer %s modified; kill anyway? (yes or no) ", bufname);
-                minibuffer_edit(s, NULL, buf, NULL, NULL,
-                                kill_buffer_confirm_cb, b);
+                         "Buffer %s modified; kill anyway?", bufname);
+                qe_confirm(s, buf, kill_buffer_confirm_cb, b);
             } else {
                 qe_kill_buffer(qs, b);
             }
         }
     }
+}
+
+static void do_kill_current_buffer(EditState *s)
+{
+    do_kill_buffer(s, s->b->name, 0);
 }
 
 void qe_kill_buffer(QEmacsState *qs, EditBuffer *b)
@@ -12865,7 +12862,10 @@ static const CmdDef basic_commands[] = {
           "Change the buffer attached to the current window",
           do_switch_to_buffer, ESs,
           "#" "s{Switch to buffer: }[buffer]|buffer|")
-    CMD3( "kill-buffer", "C-x k",
+    CMD2( "kill-current-buffer", "C-x k",
+          "Kill the current buffer",
+          do_kill_current_buffer, ES, "#")
+    CMD3( "kill-buffer", "",
           "Remove a named buffer",
           do_kill_buffer, ESsi,
           "#" "s{Kill buffer: }[buffer]|buffer|"

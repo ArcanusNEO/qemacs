@@ -244,6 +244,8 @@ void qe_handle_event(QEmacsState *qs, QEEvent *ev);
 /* CG: Should deal with opaque object life cycle */
 void qe_grab_keys(QEmacsState *qs, void (*cb)(QEmacsState *qs, void *opaque, int key), void *opaque);
 void qe_ungrab_keys(QEmacsState *qs);
+typedef void QEConfirmFunc(QEmacsState *qs, void *opaque, int yes);
+void qe_confirm(EditState *s, const char *prompt, QEConfirmFunc *cb, void *opaque);
 KeyDef *qe_find_binding(unsigned int *keys, int nb_keys, KeyDef *kd, int exact);
 KeyDef *qe_find_current_binding(QEmacsState *qs, unsigned int *keys, int nb_keys, ModeDef *m, int exact);
 
@@ -1023,6 +1025,7 @@ typedef struct QEKeyContext {
     int describe_key; /* if true, the following command is only displayed */
     void (*grab_key_cb)(QEmacsState *qs, void *opaque, int key);
     void *grab_key_opaque;
+    QEConfirmFunc *confirm;
     unsigned int keys[MAX_KEYS];
     char buf[128];
 } QEKeyContext;
