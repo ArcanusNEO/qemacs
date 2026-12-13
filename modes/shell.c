@@ -4648,7 +4648,7 @@ static const CmdDef shell_global_commands[] = {
           "Start a shell buffer with a new remote shell connection",
           do_ssh, ESs,
           "#" "s{Open connection to (host or user@host: }|ssh|")
-    CMD2( "compile", "C-x C-e",
+    CMD2( "compile", "C-f5, C-x C-e",
           "Run a compiler command and display a new buffer with its collected output",
           do_compile, ESs,
           "#" "s{Compile command: }[shellcmd]|compile|")
@@ -4896,6 +4896,7 @@ static int shell_init(QEmacsState *qs)
 
     qe_register_mode(qs, &compilation_mode, MODEF_NOCMD | MODEF_VIEW);
     qe_register_commands(qs, &compilation_mode, compilation_commands, countof(compilation_commands));
+    qe_register_bindings(qs, &qs->first_key, "recompile", "f5");
 
     return 0;
 }

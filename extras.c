@@ -3759,7 +3759,7 @@ static const CmdDef extra_commands[] = {
           "Swap words before and after point",
           do_transpose, ESi, "*" "v", CMD_TRANSPOSE_WORDS)
 
-    CMD2( "show-bindings", "C-h B, f5",
+    CMD2( "show-bindings", "C-h B",
           "Show current bindings for a given command",
           do_show_bindings, ESs,
           "s{Show bindings of command: }[command]|command|")
