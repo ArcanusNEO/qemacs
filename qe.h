@@ -1027,7 +1027,7 @@ typedef struct QEKeyContext {
     char buf[128];
 } QEKeyContext;
 
-#define NB_YANK_BUFFERS 10
+#define NB_YANK_BUFFERS 120
 
 typedef struct QErrorContext {
     const char *function;
