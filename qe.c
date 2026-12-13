@@ -6568,6 +6568,7 @@ int qe_get_prototype(const CmdDef *d, char *buf, int size) {
 static void qe_stop_macro(QEmacsState *qs);
 
 static void arg_edit_cb(void *opaque, char *str, CompletionDef *completion);
+static void do_switch_to_buffer_other_window(EditState *s, const char *bufname);
 static void parse_arguments(ExecCmdState *es);
 static void free_cmd(ExecCmdState **esp);
 
@@ -6825,7 +6826,8 @@ static void parse_arguments(ExecCmdState *es)
             } else
             if (strequal(cas.completion, "buffer")) {
                 EditBuffer *b;
-                if (d->action.ESs == do_switch_to_buffer)
+                if (d->action.ESs == do_switch_to_buffer
+                ||  d->action.ESs == do_switch_to_buffer_other_window)
                     b = predict_switch_to_buffer(s);
                 else
                     b = s->b;
@@ -9852,6 +9854,37 @@ void do_switch_to_buffer(EditState *s, const char *bufname)
         switch_to_buffer(s, b);
 }
 
+static EditState *select_other_window(EditState *s)
+{
+    EditState *e = get_next_window(s, WF_MINIBUF | WF_POPUP | WF_HIDDEN | WF_POPLEFT, 0);
+    if (!e)
+        e = qe_split_window(s, SW_STACKED, 50);
+    if (e)
+        s->qs->active_window = e;
+    return e;
+}
+
+static void do_switch_to_buffer_other_window(EditState *s, const char *bufname)
+{
+    EditState *e = select_other_window(s);
+    if (e)
+        do_switch_to_buffer(e, bufname);
+}
+
+static void do_rename_buffer(EditState *s, const char *name, int unique)
+{
+    EditBuffer *b = s->b;
+
+    if (!*name || strlen(name) >= sizeof(b->name) - 10) {
+        put_error(s, "Invalid buffer name");
+    } else if (!strequal(name, b->name)) {
+        if (unique == NO_ARG && qe_find_buffer_name(s->qs, name))
+            put_error(s, "Buffer %s already exists", name);
+        else if (eb_set_buffer_name(b, name))
+            put_error(s, "Cannot rename buffer");
+    }
+}
+
 int qe_count_buffers(QEmacsState *qs, EditBuffer *b0, int *countp, int mask, int val) {
     EditBuffer *b;
     int index = -1, count = 0;
@@ -10346,7 +10379,10 @@ int qe_load_file(EditState *s, const char *filename1, int lflags, int bflags)
     if (s->flags & (WF_POPUP | WF_MINIBUF))
         return -1;
 
-    if (lflags & LF_SPLIT_WINDOW) {
+    if (lflags & LF_OTHER_WINDOW) {
+        if (!(s = select_other_window(s)))
+            return -1;
+    } else if (lflags & LF_SPLIT_WINDOW) {
         /* Split window if window large enough and not empty */
         /* XXX: should check s->height units */
         if (s->height > 10 && s->b->total_size > 0) {
@@ -10367,6 +10403,7 @@ int qe_load_file(EditState *s, const char *filename1, int lflags, int bflags)
     b = qe_find_buffer_filename(qs, filename);
     if (b != NULL) {
         switch_to_buffer(s, b);
+        b->flags |= bflags & BF_READONLY;
         return 0;
     }
 
@@ -10378,7 +10415,8 @@ int qe_load_file(EditState *s, const char *filename1, int lflags, int bflags)
     }
 
     /* Create new buffer with unique name from filename */
-    b = qe_new_buffer(qs, get_basename(filename), BF_SAVELOG | bflags);
+    /* Loading inserts bytes into the buffer, so defer read-only until then. */
+    b = qe_new_buffer(qs, get_basename(filename), BF_SAVELOG | (bflags & ~BF_READONLY));
     if (!b)
         return -1;
 
@@ -10409,6 +10447,7 @@ int qe_load_file(EditState *s, const char *filename1, int lflags, int bflags)
          */
         b->default_mode = selected_mode;
         switch_to_buffer(s, b);
+        b->flags |= bflags & BF_READONLY;
         if (b->data_type == &raw_data_type)
             put_status(s, "(New file)");
         do_load_qerc(s, s->b->filename);
@@ -10465,7 +10504,7 @@ int qe_load_file(EditState *s, const char *filename1, int lflags, int bflags)
              */
             switch_to_buffer(s, b);
         }
-        if (access(b->filename, W_OK)) {
+        if ((bflags & BF_READONLY) || access(b->filename, W_OK)) {
             b->flags |= BF_READONLY;
         }
         // XXX: problem if buffer is not attached to window
@@ -10537,7 +10576,7 @@ void do_find_file(EditState *s, const char *filename, int bflags)
 
 void do_find_file_other_window(EditState *s, const char *filename, int bflags)
 {
-    qe_load_file(s, filename, LF_SPLIT_WINDOW, bflags);
+    qe_load_file(s, filename, LF_OTHER_WINDOW, bflags);
 }
 
 void do_find_alternate_file(EditState *s, const char *filename, int bflags)
@@ -12828,10 +12867,16 @@ static const CmdDef basic_commands[] = {
           "#" "s{Find file: }[file]|file|"
           "v", 0) /* u? */
     CMD3( "find-file-other-window", "C-x 4 f, C-x 4 C-f, C-x M-f",
-          "Load a file into a new buffer and/or display it in a new window",
+          "Visit a file in another window",
           do_find_file_other_window, ESsi,
           "#" "s{Find file: }[file]|file|"
           "v", 0) /* u? */
+    CMD3( "find-file-read-only", "C-x C-r",
+          "Visit a file read-only",
+          do_find_file, ESsi, "#s{Find file read-only: }[file]|file|v", BF_READONLY)
+    CMD3( "find-file-read-only-other-window", "C-x 4 r",
+          "Visit a file read-only in another window",
+          do_find_file_other_window, ESsi, "#s{Find file read-only: }[file]|file|v", BF_READONLY)
     CMD3( "find-alternate-file", "C-x C-v",
           "Load a new file into the current buffer and/or display it in the current window",
           do_find_alternate_file, ESsi,
@@ -12862,6 +12907,12 @@ static const CmdDef basic_commands[] = {
           "Change the buffer attached to the current window",
           do_switch_to_buffer, ESs,
           "#" "s{Switch to buffer: }[buffer]|buffer|")
+    CMD2( "switch-to-buffer-other-window", "C-x 4 b",
+          "Select a buffer in another window",
+          do_switch_to_buffer_other_window, ESs, "#s{Switch to buffer in other window: }[buffer]|buffer|")
+    CMD2( "rename-buffer", "C-x x r",
+          "Rename the current buffer; with a prefix, make its name unique",
+          do_rename_buffer, ESsi, "#s{Rename buffer to: }|rename-buffer|P")
     CMD2( "kill-current-buffer", "C-x k",
           "Kill the current buffer",
           do_kill_current_buffer, ES, "#")

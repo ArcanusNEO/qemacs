@@ -1584,6 +1584,7 @@ static inline int is_user_input_pending(void) {
 #define LF_SPLIT_WINDOW   0x08
 #define LF_NOSELECT       0x10
 #define LF_NOWILDCARD     0x20
+#define LF_OTHER_WINDOW   0x40
 int qe_load_file(EditState *s, const char *filename, int lflags, int bflags);
 
 enum {
