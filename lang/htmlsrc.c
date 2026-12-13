@@ -392,7 +392,7 @@ static const CmdDef htmlsrc_commands[] = {
 
 ModeDef htmlsrc_mode = {
     .name = "html-src",
-    .extensions = "html|htm|asp|aspx|shtml|hta|htp|phtml|"
+    .extensions = "html|htm|vue|jsp|gsp|asp|aspx|ascx|shtml|hta|htp|phtml|"
                   "php|php3|php4|xml|eex|plist",
     .mode_probe = htmlsrc_mode_probe,
     .colorize_func = htmlsrc_colorize_line,

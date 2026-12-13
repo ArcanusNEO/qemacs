@@ -173,6 +173,10 @@ if test "$1" = qe && test "$2" = yes; then
         +eval 'self_insert_command(tab_width + 48)'
     check module.cjs abc Xabc \
         +eval 'if (mode_name == "Javascript") self_insert_command(88)'
+    for ext in vue jsp gsp asp aspx ascx; do
+        check "template.$ext" '<p/>' 'X<p/>' \
+            +eval 'if (mode_name == "html-src") self_insert_command(88)'
+    done
     for ext in java py; do
         check "four.$ext" abc 4422abc \
             +eval 'self_insert_command(tab_width + 48)' \
