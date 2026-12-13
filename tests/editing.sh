@@ -37,6 +37,16 @@ check snake.txt 'abc_foo42Bar' 'abc_Bar' \
     +eval 'forward_word(2)' +eval 'backward_kill_word()'
 check whole.txt 'getHTTPResponseCode next' ' next' \
     +eval 'global_subword_mode(0)' +eval 'kill_word()'
+check renamed.txt abc Xabc \
+    +eval 'rename_buffer("new name")' +eval 'switch_to_buffer_other_window("second")' \
+    +eval 'switch_to_buffer("new name")' +eval 'self_insert_command(88)'
+printf 'hello' > "$dir/locked.txt"
+check original.txt abc Xabc \
+    +eval "find_file_read_only_other_window(\"$dir/locked.txt\")" \
+    +eval 'self_insert_command(89)' +eval 'toggle_read_only()' \
+    +eval 'self_insert_command(90)' +eval 'save_buffer()' \
+    +eval 'other_window()' +eval 'self_insert_command(88)'
+printf Zhello | cmp - "$dir/locked.txt"
 
 # Mark the navigated position with X. Edits eight positions apart merge
 # on both sides of the newer edit; nine positions apart they stay distinct.
