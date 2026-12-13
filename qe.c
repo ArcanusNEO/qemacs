@@ -3321,6 +3321,8 @@ static int reload_buffer(EditState *s, EditBuffer *b, int reload)
         eb_set_modified(b, 0);
     b->save_log = saved;
 
+    if (ret >= 0 && (f || !stat(b->filename, &st)))
+        eb_record_file_stat(b, &st);
     if (f)
         fclose(f);
 
@@ -3328,13 +3330,8 @@ static int reload_buffer(EditState *s, EditBuffer *b, int reload)
       fail:
         put_error(s, "Could not load '%s'", b->filename);
         return -1;
-    } else {
-        if (f || !stat(b->filename, &st)) {
-            b->file_mtime = st.st_mtime;
-            b->file_size = st.st_size;
-        }
-        return ret;
     }
+    return ret;
 }
 
 QEModeData *qe_create_buffer_mode_data(EditBuffer *b, ModeDef *m)
@@ -10869,7 +10866,7 @@ int qe_check_buffer_file(EditBuffer *b, int mode)
     if (stat(b->filename, &st) < 0 || !S_ISREG(st.st_mode))
         return CBF_NO_ACCESS;
 
-    if (st.st_mtime == b->file_mtime && st.st_size == b->file_size)
+    if (eb_same_file_stat(b, &st))
         return CBF_SAME;
 
     if (st.st_size >= b->file_size) {
@@ -10888,8 +10885,7 @@ int qe_check_buffer_file(EditBuffer *b, int mode)
                 if (pos != b->total_size)
                     break;
                 fclose(fp);
-                b->file_mtime = st.st_mtime;
-                b->file_size = st.st_size;
+                eb_record_file_stat(b, &st);
                 put_status(qs->active_window, "File time updated");
                 return CBF_SAME_CONTENTS;
             }
@@ -10917,8 +10913,7 @@ int qe_check_buffer_file(EditBuffer *b, int mode)
                     eb_set_modified(b, 0);
                     b->file_ignore--;
                     b->save_log = saved;
-                    b->file_mtime = st.st_mtime;
-                    b->file_size = st.st_size;
+                    eb_record_file_stat(b, &st);
                     put_status(qs->active_window, "File data was appended");
                     return CBF_APPENDED;
                 }
