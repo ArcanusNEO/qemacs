@@ -194,6 +194,19 @@ check windows.txt abc '        abc' \
     +eval 'other_window()' +eval 'beginning_of_buffer()' +eval 'tabulate()'
 
 if test "$1" = qe && test "$2" = yes; then
+    mkdir -p "$dir/browse/sub"
+    printf abc > "$dir/browse/sub/inner.txt"
+    check browse/file.txt abc abc \
+        +eval 'define_kbd_macro("probe", "C-x d C-p a C-n g a X C-x C-s", "")' +eval 'probe()'
+    printf Xabc | cmp - "$dir/browse/sub/inner.txt"
+    check browse/file.txt abc Xabc \
+        +eval 'define_kbd_macro("probe", "C-x d g a X", "")' +eval 'probe()'
+    # A full-window listing should see a newly created file after g.
+    "$QE" -q -nw -c utf-8 "$dir/browse" +eval 'mark_whole_buffer()' \
+        +eval "write_region(\"$dir/browse/fresh.txt\")" \
+        +eval 'define_kbd_macro("probe", "g M-< C-s f r e s h RET a X C-x C-s", "")' \
+        +eval 'probe()' +eval 'exit_qemacs(1)' </dev/null >/dev/null
+    grep -q '^X' "$dir/browse/fresh.txt"
     check transpose.txt 'getHTTPResponseCode' 'HTTPgetResponseCode' \
         +eval 'forward_word()' +eval 'transpose_words()'
     check Makefile 'all:\n' 'all:\n\t2' \

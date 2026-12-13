@@ -676,12 +676,10 @@ This is the TODO list for qemacs
   - `dired-do-shell-command` on `X`
   - `dired-do-compress` on `Z`
   - `dired-up-directory` on `^`
-  - `dired-find-alternate-file` on `a`
   - `describe-mode` on `h`
   - `dired-maybe-insert-subdir` on `i, +`
   - `dired-goto-file` on `j`
-  - `revert-buffer` on `g`
-    read all currently expanded directories aGain.
+  - preserve expanded subdirectories during `dired-refresh` on `g`
   - `dired-do-kill-lines` on `k`
   - `dired-do-redisplay` on `l`
     relist single directory or marked files?

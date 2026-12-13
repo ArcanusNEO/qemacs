@@ -1464,6 +1464,34 @@ static void dired_select(EditState *s, int mode)
     }
 }
 
+static void dired_find_alternate_file(EditState *s)
+{
+    QEmacsState *qs = s->qs;
+    EditBuffer *old = s->b;
+    DiredState *ds = dired_get_state(old, s);
+    char filename[MAX_FILENAME_SIZE];
+    struct stat st;
+
+    if (!ds || !dired_get_cur_filename(ds, s, filename, sizeof(filename)))
+        return;
+    if (stat(filename, &st) || !(S_ISREG(st.st_mode) || S_ISDIR(st.st_mode))) {
+        put_error(s, "Cannot visit %s", filename);
+        return;
+    }
+    /* qe_load_file reuses the sidebar for directories, but redirects
+     * regular files to the preview window. Promote it on success. */
+    if (qe_load_file(s, filename, LF_NOWILDCARD, 0) < 0) {
+        if (qe_check_window(qs, &s))
+            qs->active_window = s;
+        return;
+    }
+    qs->active_window->b->flags &= ~(BF_PREVIEW | BF_TRANSIENT);
+    if (qe_check_window(qs, &s) && s != qs->active_window && (s->flags & WF_POPLEFT))
+        do_delete_window(s, 0);
+    if (qe_check_buffer(qs, &old) && !eb_find_window(old, NULL))
+        qe_kill_buffer(qs, old);
+}
+
 static EditState *dired_view_file(EditState *s, const char *filename)
 {
     EditBuffer *b;
@@ -1831,12 +1859,9 @@ static const CmdDef dired_commands[] = {
        X           dired-do-shell-command
        Z           dired-do-compress
        ^           dired-up-directory
-       a           dired-find-alternate-file
        h           describe-mode
        i, +        dired-maybe-insert-subdir
        j           dired-goto-file
-       g           revert-buffer
-                     read all currently expanded directories aGain.
        k           dired-do-kill-lines
        l           dired-do-redisplay
                      relist single directory or marked files?
@@ -1878,6 +1903,9 @@ static const CmdDef dired_commands[] = {
     CMD1( "dired-enter", "RET, LF",
           "Select the current entry",
           dired_select, 1)
+    CMD0( "dired-find-alternate-file", "a",
+          "Visit the current entry in place of this directory",
+          dired_find_alternate_file)
     CMD1( "dired-expand", "SPC",
           "Expand / collapse directory",
           dired_select, 2)
@@ -1923,7 +1951,7 @@ static const CmdDef dired_commands[] = {
     CMD1( "dired-previous-line", "p, C-p, up",
           "Move to the previous entry",
           dired_up_down, -1)
-    CMD0( "dired-refresh", "r",
+    CMD0( "dired-refresh", "g, r",
           "Refresh directory contents",
           dired_refresh)
     CMD1( "dired-toggle-dot-files", ".",
@@ -1956,7 +1984,7 @@ static const CmdDef dired_commands[] = {
 };
 
 static const CmdDef dired_global_commands[] = {
-    CMD2( "dired", "C-x C-d",
+    CMD2( "dired", "C-x d, C-x C-d",
           "Display the directory window and start dired mode",
           do_dired, ESi, "#" "P")
 };
