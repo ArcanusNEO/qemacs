@@ -2800,7 +2800,7 @@ static void tag_buffer(EditState *s) {
         cp_initialize(cp, s);
         /* force complete buffer colorization */
         eb_get_pos(s->b, &line_num, &col_num, s->b->total_size);
-        get_colorized_line(cp, s->b->total_size, &offset, line_num);
+        get_colorized_line(cp, eb_goto_bol(s->b, s->b->total_size), &offset, line_num);
         cp_destroy(cp);
     }
 }
@@ -2839,30 +2839,78 @@ static int tag_print_entry(CompleteState *cp, EditState *s, const char *name) {
     return eb_puts(s->b, name);
 }
 
-static void do_find_tag(EditState *s, const char *str) {
+/* Keep slots at stable addresses while their buffer callbacks are live. */
+static void push_tag_location(EditState *s) {
     QEmacsState *qs = s->qs;
+    TagLocation *loc = &qs->tag_stack[qs->tag_stack_next];
+
+    if (loc->buffer) {
+        put_status(s, "Dropping oldest tag location");
+        eb_free_callback(loc->buffer, eb_offset_callback, &loc->offset);
+    }
+    loc->buffer = NULL;
+    loc->offset = s->offset;
+    if (eb_add_callback(s->b, eb_offset_callback, &loc->offset, 0) == 0) {
+        loc->buffer = s->b;
+        qs->tag_stack_next = (qs->tag_stack_next + 1) % countof(qs->tag_stack);
+    }
+}
+
+static void do_pop_tag_mark(EditState *s) {
+    QEmacsState *qs = s->qs;
+    int i, size = countof(qs->tag_stack);
+
+    for (i = 0; i < size; i++) {
+        TagLocation *loc;
+        qs->tag_stack_next = (qs->tag_stack_next + size - 1) % size;
+        loc = &qs->tag_stack[qs->tag_stack_next];
+        if (loc->buffer) {
+            switch_to_buffer(s, loc->buffer);
+            s->offset = loc->offset;
+            s->center = 1;
+            eb_free_callback(loc->buffer, eb_offset_callback, &loc->offset);
+            loc->buffer = NULL;
+            return;
+        }
+    }
+    put_error(s, "No previous tag location");
+}
+
+static int find_tag_offset(EditState *s, const char *str, int after) {
     QEProperty *p;
     int offset = -1;
 
     tag_buffer(s);
-
-    if (!qs->first_transient_key)
-        qe_register_transient_binding(qs, "goto-tag", ",, .");
-
     for (p = s->b->property_list; p; p = p->next) {
         if (p->type == QE_PROP_TAG && strequal(p->data, str)) {
             if (offset < 0)
                 offset = p->offset;
-            if (s->offset < p->offset) {
-                offset = p->offset;
-                break;
-            }
+            if (after < p->offset)
+                return p->offset;
+        }
+    }
+    return offset;
+}
+
+static void do_find_tag(EditState *s, const char *str) {
+    QEmacsState *qs = s->qs;
+    EditState *target = s, *e;
+    int offset = find_tag_offset(s, str, s->offset);
+
+    for (e = qs->first_window; offset < 0 && e; e = e->next_window) {
+        if (e->b != s->b && !(e->flags & (WF_MINIBUF | WF_POPUP | WF_HIDDEN))) {
+            offset = find_tag_offset(e, str, -1);
+            target = e;
         }
     }
     if (offset < 0) {
         put_error(s, "Tag not found: %s", str);
         return;
     }
+    if (target != s || s->offset != offset)
+        push_tag_location(s);
+    if (target != s)
+        switch_to_buffer(s, target->b);
     s->offset = offset;
     s->center = 1;
 }
@@ -2874,11 +2922,9 @@ static void do_goto_tag(EditState *s) {
     len = qe_get_word(s, buf, sizeof buf, s->offset, NULL);
     if (len >= sizeof(buf)) {
         put_error(s, "Tag too large");
-        return;
     } else
     if (len == 0) {
-        put_error(s, "No tag");
-        return;
+        do_execute_command(s, "find-tag", NO_ARG);
     } else {
         do_find_tag(s, buf);
     }
@@ -3896,9 +3942,12 @@ static const CmdDef extra_commands[] = {
     CMD2( "list-tags", "",
           "List the buffer tags detected automatically",
           do_list_tags, ESi, "p")
-    CMD0( "goto-tag", "C-x ,, M-f1",
-          "Move point to the tag for the word at point",
+    CMD0( "goto-tag", "M-., C-x ,, M-f1",
+          "Jump to the tag at point, or prompt for a tag if there is no word",
           do_goto_tag)
+    CMD2( "pop-tag-mark", "M-,",
+          "Return to the previous tag lookup location",
+          do_pop_tag_mark, ES, "#")
     CMD2( "find-tag", "C-x .",
           "Move point to a given tag",
           do_find_tag, ESs,

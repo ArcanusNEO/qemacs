@@ -207,6 +207,34 @@ if test "$1" = qe && test "$2" = yes; then
         +eval 'define_kbd_macro("probe", "g M-< C-s f r e s h RET a X C-x C-s", "")' \
         +eval 'probe()' +eval 'exit_qemacs(1)' </dev/null >/dev/null
     grep -q '^X' "$dir/browse/fresh.txt"
+    # Find a whole identifier at its end; inserting before it moves the
+    # saved return position. A failed lookup must not push a location.
+    check tags.c 'int foo_bar(void) {}\n  foo_bar();\n' \
+        'int Xfoo_bar(void) {}\n  foo_barY();\n' \
+        +eval 'next_line()' +eval 'forward_char(9)' \
+        +eval 'define_kbd_macro("jump", "M-. X", "")' +eval 'jump()' \
+        +eval 'find_tag("missing")' \
+        +eval 'define_kbd_macro("back", "M-, Y", "")' +eval 'back()'
+    # Between words there is no identifier at point. Complete a tag and
+    # return to the same position inside the whitespace, even after edits.
+    check gap.c 'int foo;\nint bar;\n  foo \t bar;\n' \
+        'int foo;\nint Xbar;\n  foo Y\t bar;\n' \
+        +eval 'goto_line(3)' +eval 'forward_char(6)' \
+        +eval 'define_kbd_macro("probe", "M-. b a TAB RET X M-, Y", "")' +eval 'probe()'
+    check cancel-tag.c 'int foo;\n  foo   bar;\n' 'int foo;\n  foo X  bar;\n' \
+        +eval 'next_line()' +eval 'forward_char(6)' \
+        +eval 'define_kbd_macro("probe", "M-. f C-g", "")' +eval 'probe()' \
+        +eval 'self_insert_command(88)'
+    check nested.c 'int foo;\nint bar;\n  foo;\n' \
+        'int foo;\nint bXar;\n  Yfoo;\n' \
+        +eval 'goto_line(3)' +eval 'forward_char(2)' \
+        +eval 'define_kbd_macro("probe", "M-. C-n C-f M-. M-, X M-, Y", "")' +eval 'probe()'
+    printf 'int other(void) {}\n' > "$dir/other.c"
+    check caller.c '  other();\n' '  Yother();\n' \
+        +eval "find_file_other_window(\"$dir/other.c\")" +eval 'other_window()' \
+        +eval 'forward_char(2)' \
+        +eval 'define_kbd_macro("probe", "M-. X C-x C-s M-, Y", "")' +eval 'probe()'
+    printf 'int Xother(void) {}\n' | cmp - "$dir/other.c"
     check transpose.txt 'getHTTPResponseCode' 'HTTPgetResponseCode' \
         +eval 'forward_word()' +eval 'transpose_words()'
     check Makefile 'all:\n' 'all:\n\t2' \

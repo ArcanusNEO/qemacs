@@ -863,6 +863,12 @@ void eb_free(EditBuffer **bp)
             qs->last_yank_window = NULL;
             qs->last_yank_buffer = NULL;
         }
+#ifndef CONFIG_TINY
+        for (int i = 0; i < countof(qs->tag_stack); i++) {
+            if (qs->tag_stack[i].buffer == b)
+                qs->tag_stack[i].buffer = NULL;
+        }
+#endif
 
         // XXX should use qe_free_mode_data()
         /* free b->mode_data_list by calling destructors */

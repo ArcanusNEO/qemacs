@@ -683,6 +683,8 @@ the file has conflicting changes on disk.</p>
 <pre class="example">C-x C-c                 : exit-qemacs
 C-l                     : refresh
 M-g                     : goto-line
+M-.                     : goto-tag (current buffer, then other visible buffers)
+M-,                     : pop-tag-mark (return to the previous location)
 C-x g                   : goto-char
 C-x l                   : count-lines
 C-x =                   : what-cursor-position
@@ -691,6 +693,10 @@ C-x RET t               : toggle-truncate-lines
 C-x RET w               : word-wrap
 C-x d, C-x C-d          : dired
 </pre></div>
+
+<p><kbd>M-.</kbd> uses the identifier at point or immediately before it. If neither
+is present, it asks for a tag name with <kbd>TAB</kbd> completion. After a
+successful jump, <kbd>M-,</kbd> returns to the original position.</p>
 
 <hr>
 <a name="Configuration-file-and-resources"></a>
