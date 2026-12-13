@@ -2628,9 +2628,14 @@ void *qe_realloc_bytes(void *pp, size_t size) {
      */
     void *p;
     memcpy(&p, pp, sizeof(p));
-    p = (realloc)(p, size);
-    if (p || !size)
-        memcpy(pp, &p, sizeof(p));
+    if (!size) {
+        qe_free(&p);
+    } else {
+        p = (realloc)(p, size);
+        if (!p)
+            return NULL;
+    }
+    memcpy(pp, &p, sizeof(p));
     return p;
 }
 
