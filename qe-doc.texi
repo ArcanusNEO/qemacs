@@ -360,7 +360,7 @@ C-x =                   : what-cursor-position
 C-x RET l               : toggle-line-numbers
 C-x RET t               : toggle-truncate-lines
 C-x RET w               : word-wrap
-C-x C-d                 : dired
+C-x d, C-x C-d          : dired
 @end example
 
 @chapter Configuration file and resources
@@ -533,7 +533,9 @@ the shell buffer as any other buffer.
 
 @section Dired mode
 
-You can activate it with @kbd{C-x C-d}. You can open the selected
+Activate Dired with @kbd{C-x d} or @kbd{C-x C-d}. Use @kbd{g} or @kbd{r}
+to refresh and @kbd{a} to visit the entry in place of the current
+directory listing. You can open the selected
 directory with @kbd{RET} or @kbd{right}. @kbd{left} is used to go to the
 parent directory. The current selected is opened in the right window.
 
