@@ -91,15 +91,15 @@ static int save_checked(EditBuffer *b)
     int status = qe_check_buffer_file(b, CBF_VERIFY);
 
     if (status == CBF_CHANGED) {
-        put_error(s, "%s changed on disk; save it explicitly", b->filename);
+        put_error(s, "Batch save stopped: %s changed on disk; save it explicitly", b->filename);
         return -1;
     }
     if (status == CBF_OPEN_FAILED || status == CBF_NO_ACCESS) {
-        put_error(s, "Could not compare %s", b->filename);
+        put_error(s, "Batch save stopped: could not compare %s", b->filename);
         return -1;
     }
     if (eb_save_buffer(b) < 0) {
-        put_error(s, "Could not write %s", b->filename);
+        put_error(s, "Batch save stopped: could not write %s; try saving it explicitly", b->filename);
         return -1;
     }
     return 0;
@@ -10688,6 +10688,7 @@ typedef struct SaveAsRequest {
     QEmacsState *qs;
     EditState *window;
     EditBuffer *buffer;
+    int overwrite;
     char path[MAX_FILENAME_SIZE];
 } SaveAsRequest;
 
@@ -10699,7 +10700,7 @@ static void finish_save_as(QEmacsState *qs, void *opaque, int yes)
     if (yes && s && s->b == req->buffer && !*s->b->filename) {
         eb_set_filename(s->b, req->path);
         eb_set_modified(s->b, 1);
-        put_save_message(s, req->path, eb_save_buffer(s->b));
+        put_save_message(s, req->path, eb_save_buffer_flags(s->b, req->overwrite));
     }
     qe_free(&req);
 }
@@ -10723,6 +10724,7 @@ static void save_as_filename(void *opaque, char *name, CompletionDef *completion
     if (stat(req->path, &st) == 0) {
         if (S_ISREG(st.st_mode)) {
             char prompt[MAX_FILENAME_SIZE + 48];
+            req->overwrite = 1;
             snprintf(prompt, sizeof(prompt), "File %s exists; overwrite?", req->path);
             qe_confirm(s, prompt, finish_save_as, req);
             return;
@@ -10735,10 +10737,19 @@ static void save_as_filename(void *opaque, char *name, CompletionDef *completion
     qe_free(&req);
 }
 
+static void save_visited_buffer(EditState *s, int overwrite_protected);
+
+static void confirm_protected_save(QEmacsState *qs, void *opaque, int yes)
+{
+    EditBuffer *b = opaque;
+    EditState *s = qs->active_window;
+
+    if (yes && qe_check_buffer(qs, &b) && s && s->b == b)
+        save_visited_buffer(s, 1);
+}
+
 void do_save_buffer(EditState *s)
 {
-    int status;
-
     if (!*s->b->filename) {
         SaveAsRequest *req;
         char prompt[MAX_BUFFERNAME_SIZE + 48];
@@ -10759,7 +10770,13 @@ void do_save_buffer(EditState *s)
                         "file", save_as_filename, req);
         return;
     }
-    status = qe_check_buffer_file(s->b, CBF_SAVE);
+    save_visited_buffer(s, 0);
+}
+
+static void save_visited_buffer(EditState *s, int overwrite_protected)
+{
+    int status = qe_check_buffer_file(s->b, CBF_SAVE);
+
     if (status == CBF_OPEN_FAILED || status == CBF_NO_ACCESS) {
         put_error(s, "Could not compare %s", s->b->filename);
         return;
@@ -10771,7 +10788,13 @@ void do_save_buffer(EditState *s)
         put_status(s, "(No changes need to be saved)");
         return;
     }
-    put_save_message(s, s->b->filename, eb_save_buffer(s->b));
+    if (!overwrite_protected && access(s->b->filename, W_OK) < 0 && errno == EACCES) {
+        char prompt[MAX_FILENAME_SIZE + 64];
+        snprintf(prompt, sizeof(prompt), "%s is write-protected; save anyway?", s->b->filename);
+        qe_confirm(s, prompt, confirm_protected_save, s->b);
+        return;
+    }
+    put_save_message(s, s->b->filename, eb_save_buffer_flags(s->b, overwrite_protected));
 }
 
 void do_write_file(EditState *s, const char *filename)
@@ -10872,7 +10895,7 @@ static void qe_check_buffer_file_key(QEmacsState *qs, EditBuffer *b, int ch, int
     case 's':
     do_save:
         qe_ungrab_keys(qs);
-        put_save_message(s, b->filename, eb_save_buffer(b));
+        put_save_message(s, b->filename, eb_save_buffer_flags(b, 1));
         break;
     case ' ':
     case 'd':
