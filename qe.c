@@ -3256,9 +3256,37 @@ void do_exchange_point_and_mark(EditState *s)
     s->center = 1;
 }
 
+/* Stage the complete file before touching the old contents or their undo
+ * history. In particular, a failed read is not an empty replacement. */
+static int reload_raw_buffer(EditBuffer *b, FILE *f, const struct stat *st)
+{
+    EditBuffer *tmp;
+    int len, readonly = b->flags & BF_READONLY;
+
+    if (st->st_size > b->qs->max_load_size)
+        return -1;
+    tmp = qe_new_buffer(b->qs, "*revert*", BF_SYSTEM | BF_RAW);
+    if (!tmp)
+        return -1;
+    len = eb_raw_buffer_load1(tmp, f, 0);
+    if (len < 0 || len != st->st_size || len != tmp->total_size) {
+        len = -1;
+    } else {
+        b->flags &= ~BF_READONLY;
+        eb_set_undo_group(b, 1);
+        eb_delete_range(b, 0, b->total_size);
+        if (eb_insert_buffer(b, 0, tmp, 0, len) != len)
+            len = -1;
+        eb_set_undo_group(b, 0);
+        b->flags |= readonly;
+    }
+    eb_free(&tmp);
+    return len;
+}
+
 static int reload_buffer(EditState *s, EditBuffer *b, int reload)
 {
-    FILE *f, *f1 = NULL;
+    FILE *f = NULL;
     int ret, saved;
     struct stat st;
 
@@ -3266,53 +3294,42 @@ static int reload_buffer(EditState *s, EditBuffer *b, int reload)
     if (b->filename[0] == '\0')
         return 0;
 
-    if (!f1 && b->data_type == &raw_data_type) {
-        if (stat(b->filename, &st) < 0 || !S_ISREG(st.st_mode))
-            return -1;
-
-        f = fopen(b->filename, "r");
-        if (!f) {
+    if (b->data_type == &raw_data_type) {
+        if (stat(b->filename, &st) < 0 || !S_ISREG(st.st_mode)) {
+            if (!reload)
+                return -1;
             goto fail;
         }
-    } else {
-        f = f1;
+        f = fopen(b->filename, "rb");
+        if (!f)
+            goto fail;
     }
     saved = b->save_log;
     b->file_ignore++;
-    if (reload) {
-        /* If this is a reload operation, clear the buffer first.
-         * if undo is enabled, create a log for clearing the buffer
-         * and another one for loading it, so the operation can be undone.
-         */
-        // XXX: should try and minimize modification log */
-        eb_delete_range(b, 0, b->total_size);
+    if (reload && b->data_type == &raw_data_type) {
+        ret = reload_raw_buffer(b, f, &st);
     } else {
-        /* Otherwise, do not log the initial load */
-        b->save_log = 0;
+        if (reload)
+            eb_delete_range(b, 0, b->total_size);
+        else
+            b->save_log = 0;
+        ret = b->data_type->buffer_load ? b->data_type->buffer_load(b, f) : -1;
     }
-    if (b->data_type->buffer_load)
-        ret = b->data_type->buffer_load(b, f);
-    else
-        ret = -1;
 
-    b->file_ignore = 0;
+    b->file_ignore--;
     if (ret >= 0)
         eb_set_modified(b, 0);
     b->save_log = saved;
 
-    if (!f1 && f)
+    if (f)
         fclose(f);
 
     if (ret < 0) {
       fail:
-        if (!f1) {
-            put_error(s, "Could not load '%s'", b->filename);
-        } else {
-            put_error(s, "Error while reloading '%s'", b->filename);
-        }
+        put_error(s, "Could not load '%s'", b->filename);
         return -1;
     } else {
-        if (!stat(b->filename, &st)) {
+        if (f || !stat(b->filename, &st)) {
             b->file_mtime = st.st_mtime;
             b->file_size = st.st_size;
         }
@@ -10709,6 +10726,40 @@ void do_write_region(EditState *s, const char *filename)
                      eb_write_buffer(s->b, s->b->mark, s->offset, filename));
 }
 
+static void revert_buffer_confirm_cb(QEmacsState *qs, void *opaque, int yes)
+{
+    EditBuffer *b = opaque;
+    EditState *s = qs->active_window;
+    int line, col, len;
+
+    if (!yes || !qe_check_buffer(qs, &b) || !s || s->b != b)
+        return;
+    eb_get_pos(b, &line, &col, s->offset);
+    len = reload_buffer(s, b, TRUE);
+    if (len >= 0) {
+        b->file_ignore = 0;
+        s->offset = eb_goto_pos(b, line, col);
+        qe_deactivate_region(s);
+        qs->complete_refresh = 1;
+        put_read_message(s, b->filename, len);
+    }
+}
+
+static void do_revert_buffer(EditState *s)
+{
+    EditBuffer *b = s->b;
+    char prompt[MAX_BUFFERNAME_SIZE + 64];
+
+    if (!*b->filename || b->data_type != &raw_data_type
+    ||  (b->flags & (BF_SYSTEM | BF_DIRED | BF_SHELL))) {
+        put_error(s, "Buffer is not visiting a regular file");
+        return;
+    }
+    snprintf(prompt, sizeof(prompt), "Revert %s from disk%s?", b->name,
+             b->modified ? " and discard edits" : "");
+    qe_confirm(s, prompt, revert_buffer_confirm_cb, b);
+}
+
 static void qe_check_buffer_file_key(QEmacsState *qs, EditBuffer *b, int ch, int save)
 {
     EditState *s = qs->active_window;
@@ -12891,6 +12942,9 @@ static const CmdDef basic_commands[] = {
           "Insert the contents of a file at point",
           do_insert_file, ESs, "*"
           "#" "s{Insert file: }[file]|file|") /* u? */
+    CMD2( "revert-buffer", "",
+          "Replace the current buffer with the contents of its visited file",
+          do_revert_buffer, ES, "#")
     CMD0( "save-buffer", "C-x C-s",
           "Save the buffer contents to the associated file if modified",
           do_save_buffer) /* u? */

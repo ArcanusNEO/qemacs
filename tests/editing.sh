@@ -47,6 +47,21 @@ check original.txt abc Xabc \
     +eval 'self_insert_command(90)' +eval 'save_buffer()' \
     +eval 'other_window()' +eval 'self_insert_command(88)'
 printf Zhello | cmp - "$dir/locked.txt"
+check revert.txt abc aYbc \
+    +eval 'define_kbd_macro("answer", "y", "")' \
+    +eval 'self_insert_command(88)' +eval 'revert_buffer()' +eval 'answer()' \
+    +eval 'self_insert_command(89)'
+check revert-undo.txt 'xyz\n' 'Qxyz\n' \
+    +eval 'define_kbd_macro("answer", "y", "")' \
+    +eval 'self_insert_command(81)' +eval 'revert_buffer()' +eval 'answer()' \
+    +eval 'undo()'
+check revert-undo-twice.txt 'xyz\n' 'xyz\n' \
+    +eval 'define_kbd_macro("answer", "y", "")' \
+    +eval 'self_insert_command(81)' +eval 'revert_buffer()' +eval 'answer()' \
+    +eval 'undo()' +eval 'undo()'
+check cancel.txt abc Xabc \
+    +eval 'define_kbd_macro("cancel", "C-g", "")' \
+    +eval 'self_insert_command(88)' +eval 'revert_buffer()' +eval 'cancel()'
 
 # Mark the navigated position with X. Edits eight positions apart merge
 # on both sides of the newer edit; nine positions apart they stay distinct.
