@@ -342,9 +342,19 @@ static void python_colorize_line(QEColorizeContext *cp,
     cp->colorize_state = state;
 }
 
+static int python_mode_init(EditState *s, EditBuffer *b, int flags)
+{
+    if (s) {
+        qe_set_mode_value(s, &b->tab_width, 4);
+        qe_set_mode_value(s, &s->indent_width, 4);
+    }
+    return 0;
+}
+
 static ModeDef python_mode = {
     .name = "Python",
     .extensions = "py|pyt",
+    .mode_init = python_mode_init,
     // XXX: should accept wildcards "python*"
     .shell_handlers = "python|python2.6|python2.7|python2.8|python3",
     .keywords = python_keywords,

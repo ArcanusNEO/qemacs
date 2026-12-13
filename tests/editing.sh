@@ -94,6 +94,14 @@ check windows.txt abc '        abc' \
     +eval 'other_window()' +eval 'beginning_of_buffer()' +eval 'tabulate()'
 
 if test "$1" = qe && test "$2" = yes; then
+    for ext in java py; do
+        check "four.$ext" abc 4422abc \
+            +eval 'self_insert_command(tab_width + 48)' \
+            +eval 'self_insert_command(indent_width + 48)' \
+            +eval 'set_mode("Text")' \
+            +eval 'self_insert_command(tab_width + 48)' \
+            +eval 'self_insert_command(indent_width + 48)'
+    done
     check modes.txt abc 25abc \
         +eval 'default_indent_width = 5' +eval 'set_mode("Bazel")' \
         +eval 'self_insert_command(indent_width + 48)' +eval 'set_mode("Text")' \

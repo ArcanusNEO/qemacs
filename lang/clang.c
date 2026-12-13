@@ -2376,7 +2376,7 @@ static void js_colorize_line(QEColorizeContext *cp,
 ModeDef js_mode = {
     .name = "Javascript",
     .alt_name = "js",
-    .extensions = "js|mjs",
+    .extensions = "js|mjs|cjs",
     .shell_handlers = "node|qjs",
     .colorize_func = js_colorize_line,
     .colorize_flags = CLANG_JS | CLANG_REGEX,
@@ -2702,9 +2702,19 @@ static const char java_types[] = {
     "boolean|byte|char|double|float|int|long|short|void|"
 };
 
+static int java_mode_init(EditState *s, EditBuffer *b, int flags)
+{
+    if (s) {
+        qe_set_mode_value(s, &b->tab_width, 4);
+        qe_set_mode_value(s, &s->indent_width, 4);
+    }
+    return 0;
+}
+
 ModeDef java_mode = {
     .name = "Java",
     .extensions = "jav|java",
+    .mode_init = java_mode_init,
     .colorize_func = c_colorize_line,
     .colorize_flags = CLANG_JAVA | CLANG_CAP_TYPE,
     .keywords = java_keywords,
