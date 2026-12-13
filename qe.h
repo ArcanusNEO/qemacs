@@ -590,6 +590,7 @@ static inline int eb_peek_prevc(EditBuffer *b, int offset) {
 //int eb_clip_offset(EditBuffer *b, int offset);
 void do_repeat(EditState *s, int argval);
 void do_undo(EditState *s);
+void eb_set_undo_group(EditBuffer *b, int active);
 void do_redo(EditState *s);
 
 int eb_raw_buffer_load1(EditBuffer *b, FILE *f, int offset);
