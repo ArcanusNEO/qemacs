@@ -138,11 +138,9 @@ static void makefile_colorize_line(QEColorizeContext *cp,
 
 static int makefile_mode_init(EditState *s, EditBuffer *b, int flags)
 {
-    if (s) {
-        /* XXX: should use the default values from mode variables */
-        qe_set_mode_value(s, &s->b->tab_width, 8);
+    /* Recipes require literal tabs, independent of their display width. */
+    if (s)
         qe_set_mode_value(s, &s->indent_tabs_mode, 1);
-    }
     return 0;
 }
 

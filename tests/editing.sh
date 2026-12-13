@@ -168,6 +168,9 @@ check windows.txt abc '        abc' \
     +eval 'other_window()' +eval 'beginning_of_buffer()' +eval 'tabulate()'
 
 if test "$1" = qe && test "$2" = yes; then
+    check Makefile 'all:\n' 'all:\n\t2' \
+        +eval 'end_of_buffer()' +eval 'tabulate()' \
+        +eval 'self_insert_command(tab_width + 48)'
     check module.cjs abc Xabc \
         +eval 'if (mode_name == "Javascript") self_insert_command(88)'
     for ext in java py; do
