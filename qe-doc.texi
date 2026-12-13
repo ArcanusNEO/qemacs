@@ -173,7 +173,15 @@ C-q                     : quoted-insert
 RET                     : newline
 C-o                     : open-line
 M-o                     : delete-horizontal-space
+M-;                     : comment-dwim
 @end example
+
+In supported source modes @kbd{M-;} toggles comments on the active region
+or the current line. A numeric prefix selects that many whole lines when
+there is no active region. Blank lines are skipped. Markers align at the
+smallest indentation in display columns. A tab is expanded only if a marker
+falls inside it. Common configuration files such as Dockerfile, TOML and
+@file{.env} use @code{#} even in text mode.
 
 Word motion, killing, transposition and case conversion use subwords by default, e.g.,
 @code{get|HTTP|Response|Code}. Use @code{M-x global-subword-mode} to toggle

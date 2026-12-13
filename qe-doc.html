@@ -330,7 +330,15 @@ C-q                     : quoted-insert
 RET                     : newline
 C-o                     : open-line
 M-o                     : delete-horizontal-space
+M-;                     : comment-dwim
 </pre></div>
+
+<p>In supported source modes <kbd>M-;</kbd> toggles comments on the active region
+or the current line. A numeric prefix selects that many whole lines when
+there is no active region. Blank lines are skipped. Markers align at the
+smallest indentation in display columns. A tab is expanded only if a marker
+falls inside it. Common configuration files such as Dockerfile, TOML and
+<samp>.env</samp> use <code>#</code> even in text mode.</p>
 
 <p>Word motion, killing, transposition and case conversion use subwords by default, e.g.,
 <code>get|HTTP|Response|Code</code>. Use <code>M-x global-subword-mode</code> to

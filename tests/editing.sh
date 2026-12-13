@@ -235,6 +235,71 @@ if test "$1" = qe && test "$2" = yes; then
         +eval 'forward_char(2)' \
         +eval 'define_kbd_macro("probe", "M-. X C-x C-s M-, Y", "")' +eval 'probe()'
     printf 'int Xother(void) {}\n' | cmp - "$dir/other.c"
+    check comments.c '  foo();\nbar();' '  /* foo(); */\nbar();' \
+        +eval 'define_kbd_macro("probe", "M-;", "")' +eval 'probe()'
+    check inline.c 'a = foo + 1;' 'a = /* foo */ + 1;' \
+        +eval 'forward_char(4)' +eval 'set_mark_command()' +eval 'forward_char(3)' \
+        +eval 'comment_dwim()'
+    check existing.c 'int i; /* test */' '// int i; /* test */' +eval 'comment_dwim()'
+    check comments.cpp '  foo();' '  // foo();' +eval 'comment_dwim()'
+    check block.py '  one\n    two\n\n  three\n' '  # one\n  #   two\n\n  three\n' \
+        +eval 'define_kbd_macro("probe", "C-SPC C-n C-n C-n M-;", "")' +eval 'probe()'
+    check align.py '\tfirst\n    second\n \tthird\n' '\t# first\n    # second\n \t# third\n' \
+        +eval 'mark_whole_buffer()' +eval 'comment_dwim()'
+    check split-tab.py '  one\n\ttwo\n \tthree\n' '  # one\n  #   two\n  #   three\n' \
+        +eval 'mark_whole_buffer()' +eval 'comment_dwim()'
+    check align.c '\tfirst\n    second\n' '\t/* first */\n  /*   second */\n' \
+        +eval 'mark_whole_buffer()' +eval 'comment_dwim()'
+    check roundtrip.py '\tfirst\n    second\n' '\tfirst\n    second\n' \
+        +eval 'mark_whole_buffer()' +eval 'comment_dwim()' \
+        +eval 'mark_whole_buffer()' +eval 'comment_dwim()'
+    for ext in org ex jl nim tcl coffee toml properties; do
+        check "comment.$ext" '  abc' '  # abc' \
+            +eval 'define_kbd_macro("probe", "M-;", "")' +eval 'probe()'
+    done
+    for ext in json js ts go java rs zig; do
+        check "comment.$ext" abc '// abc' +eval 'comment_dwim()'
+    done
+    check Dockerfile 'FROM base' '# FROM base' +eval 'comment_dwim()'
+    check comment.tex abc '% abc' +eval 'comment_dwim()'
+    check comment.texi abc '@c abc' +eval 'comment_dwim()'
+    check comment.erl abc '% abc' +eval 'comment_dwim()'
+    check comment.vim abc '" abc' +eval 'comment_dwim()'
+    check comment.f90 abc '! abc' +eval 'comment_dwim()'
+    check comment.ml abc '(* abc *)' +eval 'comment_dwim()'
+    check uncomment.ml '(* abc *)' abc +eval 'comment_dwim()'
+    check uncomment.py '  # one\n  #   two\n\n  # three\n' '  one\n    two\n\n  three\n' \
+        +eval 'define_kbd_macro("probe", "M-4 M-;", "")' +eval 'probe()'
+    check comment.vue '  <p>文本</p>' '  <!-- <p>文本</p> -->' +eval 'comment_dwim()'
+    check toggle.vue '  <p>文本</p>' '  <p>文本</p>' \
+        +eval 'define_kbd_macro("probe", "M-; M-;", "")' +eval 'probe()'
+    # Save the intermediate state so a no-op save after undo cannot hide
+    # a broken replay. Exercise both directions of the toggle and redo.
+    comment_undo() {
+        check "$1" "$2" "$2" +eval 'mark_whole_buffer()' +eval 'comment_dwim()' \
+            +eval 'save_buffer()' +eval 'undo()'
+        check "$1" "$2" "$3" +eval 'mark_whole_buffer()' +eval 'comment_dwim()' \
+            +eval 'undo()' +eval 'redo()'
+        check "$1" "$3" "$3" +eval 'mark_whole_buffer()' +eval 'comment_dwim()' \
+            +eval 'save_buffer()' +eval 'undo()'
+    }
+    comment_undo undo.c 'foo();' '/* foo(); */'
+    comment_undo undo.html '<p>x</p>' '<!-- <p>x</p> -->'
+    comment_undo undo.ml 'let x = 1' '(* let x = 1 *)'
+    comment_undo undo.pas 'abc' '{ abc }'
+    comment_undo undo.st 'abc' '" abc "'
+    comment_undo undo.a68 'abc' '# abc #'
+    comment_undo undo.mdx 'abc' '{/* abc */}'
+    comment_undo undo.py '  one\n\ttwo\n' '  # one\n  #   two\n'
+    comment_undo fallback.c '/* a */ b\nc\n' '// /* a */ b\n// c\n'
+    check suffix.py 'abc tail' 'abc tail' \
+        +eval 'set_mark_command()' +eval 'forward_char(3)' +eval 'comment_dwim()' \
+        +eval 'save_buffer()' +eval 'undo()'
+    check boundary.c abc Xabc \
+        +eval 'self_insert_command(88)' +eval 'comment_dwim()' \
+        +eval 'comment_dwim()' +eval 'undo()' +eval 'undo()'
+    check locked.js 'foo();' 'foo();' \
+        +eval 'define_kbd_macro("probe", "C-x C-q M-;", "")' +eval 'probe()'
     check transpose.txt 'getHTTPResponseCode' 'HTTPgetResponseCode' \
         +eval 'forward_word()' +eval 'transpose_words()'
     check Makefile 'all:\n' 'all:\n\t2' \

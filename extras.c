@@ -3681,9 +3681,226 @@ void do_kill_sentence(EditState *s, int n) {
     }
 }
 
+/*---------------- Comment the region or whole lines ----------------*/
+
+typedef struct CommentSyntax {
+    const char *modes, *open, *close;
+} CommentSyntax;
+
+enum { COMMENT_C_BLOCK, COMMENT_C_LINE, COMMENT_HASH };
+
+static const CommentSyntax comment_syntax[] = {
+    [COMMENT_C_BLOCK] = { "C|Yacc|Lex|Objective C", "/*", "*/" },
+    [COMMENT_C_LINE] = { "Groovy|Rust|Swift|Hare|Jai|Vale|OpenSCAD|Virgil|"
+                         "Falcon|Silk|Magpie|Lobster|antlr|Jakt|C3", "//", NULL },
+    [COMMENT_HASH] = { "Python|Bazel|Makefile|CMake|ShellScript|bash|csh|ksh|zsh|tcsh|"
+                       "awk|Perl|Ruby|R|Yaml|sharp|org|Tcl|Julia|Nim|Elixir|Crystal|"
+                       "CoffeeScript|LitCoffee|RapydScript|Mojo|Limbo|Icon|Agena|"
+                       "NanoRC|C2-recipe|Janet", "#", NULL },
+    { "CSS|Tiger", "/*", "*/" },
+    { "Lisp|ELisp|Scheme|Racket|Clojure|Sandbox|Xaos", ";;", NULL },
+    { "ini|asm|emf|Rebol|Rye", ";", NULL },
+    { "arm-asm", "@", NULL },
+    { "SQL|Lua|Teal|Haskell|Elm|Ada", "--", NULL },
+    { "html-src|xml|html|markdown|docbook", "<!--", "-->" },
+    { "MDX", "{/*", "*/}" },
+    { "LaTeX|Erlang|Postscript|Txl|Jed", "%", NULL },
+    { "TeXinfo", "@c", NULL },
+    { "Fortran", "!", NULL },
+    { "Vim", "\"", NULL },
+    { "Ocaml|Eff|ATS|Wolfram|ebnf", "(*", "*)" },
+    { "Pascal", "{", "}" },
+    { "Basic", "'", NULL },
+    { "Forth", "\\", NULL },
+    { "Cobol", "*>", NULL },
+    { "Smalltalk", "\"", "\"" },
+    { "Algol68", "#", "#" },
+};
+
+static const CommentSyntax *get_comment_syntax(EditState *s)
+{
+    const ModeDef *mode = s->mode;
+    const char *filename = s->b->filename;
+    int i;
+
+    for (i = 0; i < countof(comment_syntax); i++) {
+        if (strfind(comment_syntax[i].modes, mode->name))
+            return &comment_syntax[i];
+    }
+    /* The other C-family modes (including JS, JSON and TypeScript)
+     * inherit C bindings but prefer line comments. */
+    if (mode->fallback && strequal(mode->fallback->name, "C"))
+        return &comment_syntax[COMMENT_C_LINE];
+
+    /* Common configuration and source files without a dedicated mode. */
+    if (mode == &text_mode) {
+        if (match_filename(filename, "Dockerfile|Containerfile|.env|.editorconfig|"
+                            ".gitconfig|.gitattributes|.dockerignore|.npmrc|.envrc")
+        ||  match_extension(filename, "toml|conf|cfg|properties|env|dockerfile|"
+                            "nix|ps1|psm1|rbw|fish|tf|tfvars|yml|yaml"))
+            return &comment_syntax[COMMENT_HASH];
+        if (match_extension(filename, "zig|jsonc|json5|scss|kts|mts|cts|gradle.kts"))
+            return &comment_syntax[COMMENT_C_LINE];
+    }
+    return NULL;
+}
+
+static int comment_contains(EditBuffer *b, int from, int to, const char *str)
+{
+    int pos;
+
+    for (; from < to; from = eb_next(b, from)) {
+        if (eb_match_str_utf8(b, from, str, &pos) && pos <= to)
+            return 1;
+    }
+    return 0;
+}
+
+/* Check both delimiters before changing the line. Remove at most one
+ * padding space on each side, preserving indentation inside the comment. */
+static int uncomment_line(EditBuffer *b, int start, int end,
+                          const CommentSyntax *syntax, int apply)
+{
+    int left, right, pos;
+    const char *close = syntax->close;
+
+    if (!eb_match_str_utf8(b, start, syntax->open, &left)) {
+        if (syntax == &comment_syntax[COMMENT_C_BLOCK] && eb_match_str_utf8(b, start, "//", &left))
+            close = NULL;
+        else if (syntax == &comment_syntax[COMMENT_C_LINE] && eb_match_str_utf8(b, start, "/*", &left))
+            close = "*/";
+        else
+            return 0;
+    }
+    if (left > end)
+        return 0;
+    if (close) {
+        while (end > left && qe_isblank(eb_prevc(b, end, &pos)))
+            end = pos;
+        if (!eb_match_str_utf8_reverse(b, end, close, strlen(close), &right)
+        ||  right < left || comment_contains(b, left, right, close))
+            return 0;
+        if (right > left && eb_prevc(b, right, &pos) == ' ')
+            right = pos;
+    } else {
+        right = end;
+    }
+    if (apply) {
+        if (left < right && eb_peekc(b, left) == ' ')
+            left = eb_next(b, left);
+        if (close)
+            eb_delete_range(b, right, end);
+        eb_delete_range(b, start, left);
+    }
+    return 1;
+}
+
+/* Locate a marker by display column. If it would fall inside a tab,
+ * expand just that tab, preserving the indentation on both sides. */
+static int comment_column(EditBuffer *b, int line, int from, int column)
+{
+    int bol = eb_goto_bol(b, line);
+    int spaces, pos = eb_offset_at_visual_column(b, bol, from, column, &spaces);
+
+    if (spaces && pos > line) {
+        int tab = eb_prev(b, pos);
+        int left = column - eb_get_visual_column(b, bol, tab);
+        eb_delete_range(b, tab, pos);
+        pos = tab + eb_insert_spaces(b, tab, left);
+        eb_insert_spaces(b, pos, spaces);
+    }
+    return max_offset(line, pos);
+}
+
+static void do_comment_dwim(EditState *s, int n)
+{
+    EditBuffer *b = s->b;
+    const CommentSyntax *syntax = get_comment_syntax(s);
+    int start, end, line, from, to, indent;
+    int uncomment = 1, common = INT_MAX;
+
+    if (!syntax) {
+        put_error(s, "No comment syntax for %s", s->mode->name);
+        return;
+    }
+    if (qe_region_is_active(s)) {
+        start = min_offset(s->offset, b->mark);
+        end = max_offset(s->offset, b->mark);
+    } else {
+        start = end = eb_goto_bol(b, s->offset);
+        while (n > 0 && end < b->total_size) {
+            end = eb_next_line(b, end);
+            n--;
+        }
+        while (n < 0 && start > 0) {
+            start = eb_prev_line(b, start);
+            n++;
+        }
+    }
+    /* Align the markers at the smallest indentation in the selection.
+     * Only uncomment when every nonblank line is already commented. */
+    for (line = start; line < end; line = eb_next_line(b, line)) {
+        to = min_offset(eb_goto_eol(b, line), end);
+        from = line;
+        while (from < to && qe_isblank(eb_peekc(b, from)))
+            from = eb_next(b, from);
+        if (from == to)
+            continue;
+        indent = eb_get_visual_column(b, eb_goto_bol(b, line), from);
+        common = min_int(common, indent);
+        if (!uncomment_line(b, from, to, syntax, 0))
+            uncomment = 0;
+    }
+    if (common == INT_MAX)
+        return;
+    /* A closing delimiter inside the selection would expose the rest
+     * of the code. Prefer line comments where they are available. */
+    if (!uncomment && syntax->close && comment_contains(b, start, end, syntax->close)) {
+        if (syntax != &comment_syntax[COMMENT_C_BLOCK]) {
+            put_error(s, "Selection contains %s", syntax->close);
+            return;
+        }
+        syntax = &comment_syntax[COMMENT_C_LINE];
+    }
+    qe_deactivate_region(s);
+    /* Work backwards so each edit leaves the remaining offsets valid. */
+    eb_set_undo_group(b, 1);
+    for (;;) {
+        line = max_offset(start, eb_goto_bol(b, eb_prev(b, end)));
+        to = min_offset(eb_goto_eol(b, line), end);
+        from = line;
+        while (from < to && qe_isblank(eb_peekc(b, from)))
+            from = eb_next(b, from);
+        if (from < to) {
+            if (uncomment) {
+                uncomment_line(b, from, to, syntax, 1);
+            } else {
+                if (syntax->close) {
+                    to += eb_insert_char32(b, to, ' ');
+                    eb_insert_str(b, to, syntax->close);
+                } else if (eb_peekc(b, to) != '\n') {
+                    /* Keep an unselected suffix out of the line comment. */
+                    eb_insert_char32(b, to, '\n');
+                }
+                from = comment_column(b, line, from, common);
+                from += eb_insert_str(b, from, syntax->open);
+                eb_insert_char32(b, from, ' ');
+            }
+        }
+        if (line == start)
+            break;
+        end = line;
+    }
+    eb_set_undo_group(b, 0);
+}
+
 /*---------------- command and binding definitions ----------------*/
 
 static const CmdDef extra_commands[] = {
+
+    CMD2( "comment-dwim", "M-;",
+          "Comment or uncomment the region or N whole lines",
+          do_comment_dwim, ESi, "*p")
 
     CMD2( "compare-windows", "M-=",
           "Compare windows, optionally ignoring white space, comments and case",
