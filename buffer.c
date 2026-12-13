@@ -1928,7 +1928,7 @@ char32_t eb_next_glyph(EditBuffer *b, int offset, int *next_ptr) {
      */
     char32_t c = eb_nextc(b, offset, &offset);
     if (c >= ' ') {
-        offset += eb_skip_accents(b, offset);
+        offset = eb_skip_accents(b, offset);
     }
     *next_ptr = offset;
     return c;
