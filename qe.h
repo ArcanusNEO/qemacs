@@ -1162,6 +1162,7 @@ struct QEmacsState {
     int ignore_preproc;    /* ignore preprocessor directives when comparing windows */
     int ignore_equivalent;  /* ignore equivalent strings defined by `define-equivalent` */
     int hilite_region;  /* hilite the current region when selecting */
+    int global_subword_mode;
     int mmap_threshold; /* minimum file size for mmap */
     int max_load_size;  /* maximum file size for loading in memory */
     int default_tab_width;      /* DEFAULT_TAB_WIDTH */

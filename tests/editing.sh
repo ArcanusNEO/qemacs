@@ -29,6 +29,15 @@ check region.txt 'abc' 'abcab' \
     +eval 'set_mark_command()' +eval 'forward_char(2)' +eval 'copy_region()' \
     +eval 'end_of_buffer()' +eval 'yank()'
 
+check words.txt 'getHTTPResponseCode' 'getResponseCode' \
+    +eval 'forward_word(2)' +eval 'backward_kill_word()'
+check acronym.txt 'getHTTPResponseCode' 'getHTTPCode' \
+    +eval 'end_of_buffer()' +eval 'backward_word(2)' +eval 'kill_word()'
+check snake.txt 'abc_foo42Bar' 'abc_Bar' \
+    +eval 'forward_word(2)' +eval 'backward_kill_word()'
+check whole.txt 'getHTTPResponseCode next' ' next' \
+    +eval 'global_subword_mode(0)' +eval 'kill_word()'
+
 # Mark the navigated position with X. Edits eight positions apart merge
 # on both sides of the newer edit; nine positions apart they stay distinct.
 changes() {
