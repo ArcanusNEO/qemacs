@@ -322,7 +322,7 @@ This is the TODO list for qemacs
   * `show-matching-delimiters`
   * blink-and-insert on `) } ] >` or use different matching colors
   * `auto-fill-mode`
-  * `auto-revert-mode`, `global-auto-revert-mode`, `auto-revert-tail-mode`
+  * `auto-revert-mode`, `auto-revert-tail-mode`
 * fix scroll up/down to move point if already at end
 * move by paragraph on `M-[` and `M-]`
 * `fill-paragraph` should default indentation for the second and subsequent

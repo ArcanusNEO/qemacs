@@ -1174,6 +1174,8 @@ struct QEmacsState {
     int ignore_equivalent;  /* ignore equivalent strings defined by `define-equivalent` */
     int hilite_region;  /* hilite the current region when selecting */
     int global_subword_mode;
+    int global_auto_revert_mode;
+    URLTimer *auto_revert_timer;
     int mmap_threshold; /* minimum file size for mmap */
     int max_load_size;  /* maximum file size for loading in memory */
     int default_tab_width;      /* DEFAULT_TAB_WIDTH */
@@ -1591,7 +1593,7 @@ enum {
     CBF_SAME = 0,           // same size and time
     CBF_MISSING,            // new or deleted file, may be created on save
     CBF_SAME_CONTENTS,      // same contents (time updated)
-    CBF_APPENDED,           // file data was appended
+    CBF_RELOADED,           // clean buffer refreshed from disk
     CBF_CHANGED,
     CBF_PROMPT,
     //CBF_ABORT,            // abort command
@@ -1601,6 +1603,7 @@ enum {
 };
 enum {            // check_buffer_file mode values
     CBF_CHECK,
+    CBF_POLL,     /* automatic check: never prompt */
     CBF_MODIFY,
     CBF_SAVE,
     CBF_VERIFY,   /* report conflicts without grabbing the keyboard */
