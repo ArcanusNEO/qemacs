@@ -10684,10 +10684,82 @@ static void put_save_message(EditState *s, const char *filename, int nb)
     }
 }
 
+typedef struct SaveAsRequest {
+    QEmacsState *qs;
+    EditState *window;
+    EditBuffer *buffer;
+    char path[MAX_FILENAME_SIZE];
+} SaveAsRequest;
+
+static void finish_save_as(QEmacsState *qs, void *opaque, int yes)
+{
+    SaveAsRequest *req = opaque;
+    EditState *s = qe_check_window(qs, &req->window);
+
+    if (yes && s && s->b == req->buffer && !*s->b->filename) {
+        eb_set_filename(s->b, req->path);
+        eb_set_modified(s->b, 1);
+        put_save_message(s, req->path, eb_save_buffer(s->b));
+    }
+    qe_free(&req);
+}
+
+static void save_as_filename(void *opaque, char *name, CompletionDef *completion)
+{
+    SaveAsRequest *req = opaque;
+    QEmacsState *qs = req->qs;
+    EditState *s = qe_check_window(qs, &req->window);
+    struct stat st;
+
+    if (!name || !s || s->b != req->buffer || *s->b->filename) {
+        qe_free(&name);
+        qe_free(&req);
+        return;
+    }
+    /* RET on the initial directory accepts the buffer name as default. */
+    canonicalize_absolute_path(s, req->path, sizeof(req->path),
+                               !*name || strequal(name, req->path) ? s->b->name : name);
+    qe_free(&name);
+    if (stat(req->path, &st) == 0) {
+        if (S_ISREG(st.st_mode)) {
+            char prompt[MAX_FILENAME_SIZE + 48];
+            snprintf(prompt, sizeof(prompt), "File %s exists; overwrite?", req->path);
+            qe_confirm(s, prompt, finish_save_as, req);
+            return;
+        }
+    } else if (errno == ENOENT) {
+        finish_save_as(qs, req, 1);
+        return;
+    }
+    put_error(s, "Cannot save to %s", req->path);
+    qe_free(&req);
+}
+
 void do_save_buffer(EditState *s)
 {
-    int status = qe_check_buffer_file(s->b, CBF_SAVE);
+    int status;
 
+    if (!*s->b->filename) {
+        SaveAsRequest *req;
+        char prompt[MAX_BUFFERNAME_SIZE + 48];
+
+        if (!s->b->modified) {
+            put_status(s, "(No changes need to be saved)");
+            return;
+        }
+        req = qe_mallocz(SaveAsRequest);
+        if (!req)
+            return;
+        req->qs = s->qs;
+        req->window = s;
+        req->buffer = s->b;
+        get_default_path(s->b, s->offset, req->path, sizeof(req->path));
+        snprintf(prompt, sizeof(prompt), "File to save in (default %s): ", s->b->name);
+        minibuffer_edit(s, req->path, prompt, qe_get_history(s->qs, "file"),
+                        "file", save_as_filename, req);
+        return;
+    }
+    status = qe_check_buffer_file(s->b, CBF_SAVE);
     if (status == CBF_OPEN_FAILED || status == CBF_NO_ACCESS) {
         put_error(s, "Could not compare %s", s->b->filename);
         return;
@@ -12949,9 +13021,9 @@ static const CmdDef basic_commands[] = {
     CMD2( "save-some-buffers", "C-x s",
           "Ask which modified files to save; with a prefix save all",
           do_save_some_buffers, ESi, "#P")
-    CMD0( "save-buffer", "C-x C-s",
-          "Save the buffer contents to the associated file if modified",
-          do_save_buffer) /* u? */
+    CMD2( "save-buffer", "C-x C-s",
+          "Save changes, asking for a file name if necessary",
+          do_save_buffer, ES, "#")
     CMD2( "write-file", "C-x C-w",
           "Write the buffer contents to a specified file and associate it to the buffer",
           do_write_file, ESs,

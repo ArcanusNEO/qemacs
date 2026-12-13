@@ -84,6 +84,32 @@ printf Atest | cmp - "$file"
 removed_file 'self_insert_command(66)' 'save_buffer()'
 printf Btest | cmp - "$file"
 
+# Use the temporary directory as the minibuffer's initial directory.
+(
+    QE=${QE:-./qe}
+    case "$QE" in /*) ;; *) QE=$PWD/$QE ;; esac
+    cd "$dir"
+    file=$PWD/test.txt
+    draft() {
+        run_qe +eval 'switch_to_buffer("draft")' \
+            +eval "define_kbd_macro(\"save\", \"$1\", \"\")" +eval 'save()' \
+            +eval "define_kbd_macro(\"answer\", \"${2-}\", \"\")" +eval 'answer()'
+    }
+    # A clean unnamed buffer needs no prompt; the first save accepts
+    # the buffer name, and the next one uses the visited file directly.
+    draft 'C-x C-s X C-x C-s RET Y C-x C-s'
+    printf XY | cmp - draft
+    draft 'X C-x C-s C-g' 'Y C-x C-s n e w RET'
+    printf XY | cmp - new
+    printf keep > old
+    draft 'X C-x C-s o l d RET' 'n Y C-x C-s o t h e r RET'
+    printf keep | cmp - old
+    printf XY | cmp - other
+    draft 'X C-x C-s o l d RET' 'y Z C-x C-s'
+    printf XZ | cmp - old
+    rm old
+)
+
 # Exercise the key dispatcher and single-key save prompts, newest file first.
 batch() {
     printf old > "$dir/second"
