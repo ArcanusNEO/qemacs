@@ -222,7 +222,7 @@ C-x C-s                 : save-buffer
 C-x C-w                 : write-file
 C-x w                   : write-region
 C-x b                   : switch-to-buffer
-C-x k                   : kill-buffer
+C-x k                   : kill-current-buffer
 C-x C-b                 : list-buffers
 C-x C-q                 : toggle-read-only
 M-~                     : not-modified

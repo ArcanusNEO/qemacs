@@ -120,7 +120,7 @@ typedef struct ShellError {
 } ShellError;
 
 typedef struct ShellKillContext {
-    QEmacsState *qs;
+    EditBuffer *source;
     EditBuffer *b;
     void (*callback)(EditState*, const char*);
     EditState *e;
@@ -3830,27 +3830,18 @@ static char *shell_get_default_path(EditBuffer *b, int offset,
     return pstrcpy(buf, buf_size, p ? p->data : b->filename);
 }
 
-static void shell_kill_process_confirm_cb(void *opaque, char *reply, CompletionDef *completion)
+static void shell_kill_process_confirm_cb(QEmacsState *qs, void *opaque, int yes)
 {
     ShellKillContext *sc = opaque;
-    int yes_replied;
 
-    if (reply) {
-        QEmacsState *qs = sc->qs;
-        ShellState *s;
-
-        yes_replied = strequal(reply, "yes");
-        qe_free(&reply);
-        if (!yes_replied || !qe_check_buffer(qs, &sc->b)
-        ||  !qe_check_window(qs, &sc->e))
-            goto end;
-        s = qe_get_buffer_mode_data(sc->b, &shell_mode, NULL);
+    if (yes && qe_check_buffer(qs, &sc->b)
+    &&  qe_check_window(qs, &sc->e) && sc->e->b == sc->source) {
+        ShellState *s = qe_get_buffer_mode_data(sc->b, &shell_mode, NULL);
         if (s && s->pid > 0)
             shell_mode_free(sc->b, s);
         sc->callback(sc->e, sc->cmd);
     }
 
-end:
     qe_free(&sc->cmd);
     qe_free(&sc);
 }
@@ -3874,16 +3865,15 @@ static int shell_check_active_process(QEmacsState *qs, const char *bufname,
     sc = qe_mallocz(ShellKillContext);
     if (!sc)
         return 0;
-    sc->qs = qs;
+    sc->source = e->b;
     sc->e = e;
     sc->b = b;
     sc->callback = cb;
     sc->cmd = qe_strdup(cmd);
     snprintf(buf, sizeof(buf),
-             "A %s process is running; kill it? (yes or no) ",
+             "A %s process is running; kill it?",
              s->caption ? s->caption : "shell");
-    minibuffer_edit(e, NULL, buf, NULL, NULL,
-                    shell_kill_process_confirm_cb, sc);
+    qe_confirm(e, buf, shell_kill_process_confirm_cb, sc);
     return 1;
 }
 
