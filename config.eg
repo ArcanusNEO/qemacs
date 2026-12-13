@@ -7,10 +7,13 @@
 // underscores can be used in command names instead of dash.
 //
 // Built-in defaults use 2-column tabs and indentation, spaces for
-// indentation, and GNU-style C indentation. Automatic wrapping breaks long
-// lines in wide windows and truncates them in narrow windows.
+// indentation, and GNU-style C indentation. Java and Python use 4 columns.
+// Automatic wrapping breaks long lines in wide windows and truncates
+// them in narrow windows.
 // Backup files are disabled by default.
 // Region commands operate on whole lines when the region is inactive.
+// Word motion follows subwords (get|HTTP|Response) by default.
+//global_subword_mode(0);
 //
 // Changing a default updates existing buffers/windows that still inherit it.
 // Mode defaults override global defaults; explicit local settings override both.
