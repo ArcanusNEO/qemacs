@@ -966,20 +966,15 @@ static int eb_word_left(EditBuffer *b, int w, int offset) {
     return offset;
 }
 
-int word_right(EditState *s, int w) {
-    return s->offset = eb_word_right(s->b, w, s->offset);
-}
-
-int word_left(EditState *s, int w) {
-    return s->offset = eb_word_left(s->b, w, s->offset);
-}
-
 /* Use the same boundary in both directions: get|HTTP|Response|Code.
  * Look past the capital to distinguish an acronym from a new word. */
 static int subword_boundary(EditBuffer *b, char32_t left, char32_t right, int after)
 {
     char32_t next;
 
+    /* Keep a run of CJK text separate from adjacent Latin identifiers. */
+    if (qe_iswide(left) != qe_iswide(right))
+        return 1;
     if (!qe_iswupper(right))
         return 0;
     if (qe_iswlower(left) || qe_isdigit(left))
@@ -988,17 +983,17 @@ static int subword_boundary(EditBuffer *b, char32_t left, char32_t right, int af
     return qe_iswupper(left) && (qe_iswlower(next) || qe_isdigit(next));
 }
 
-static int move_subword(EditBuffer *b, int offset, int dir)
+/* Skip separators (to_word), or consume exactly one subword. */
+static int scan_subword(EditBuffer *b, int offset, int dir, int to_word)
 {
     char32_t prev = 0;
     int pos, after = offset;
 
     while (dir > 0 ? offset < b->total_size : offset > 0) {
-        char32_t c = dir > 0 ? eb_nextc(b, offset, &pos) : eb_prevc(b, offset, &pos);
-        if (!qe_isword(c) || c == '_') {
-            if (prev)
-                break;
-        } else {
+        char32_t c = dir > 0 ? eb_next_glyph(b, offset, &pos) : eb_prev_glyph(b, offset, &pos);
+        if ((qe_isword(c) && c != '_') == to_word)
+            break;
+        if (!to_word) {
             if (prev && (dir > 0 ? subword_boundary(b, prev, c, pos)
                                  : subword_boundary(b, c, prev, after)))
                 break;
@@ -1010,11 +1005,21 @@ static int move_subword(EditBuffer *b, int offset, int dir)
     return offset;
 }
 
+int word_right(EditState *s, int w) {
+    return s->offset = s->qs->global_subword_mode
+        ? scan_subword(s->b, s->offset, 1, w)
+        : eb_word_right(s->b, w, s->offset);
+}
+
+int word_left(EditState *s, int w) {
+    return s->offset = s->qs->global_subword_mode
+        ? scan_subword(s->b, s->offset, -1, w)
+        : eb_word_left(s->b, w, s->offset);
+}
+
 void text_move_word_left_right(EditState *s, int dir)
 {
-    if (s->qs->global_subword_mode) {
-        s->offset = move_subword(s->b, s->offset, dir);
-    } else if (dir > 0) {
+    if (dir > 0) {
         word_right(s, 1);
         word_right(s, 0);
     } else {
@@ -1113,12 +1118,16 @@ static int eb_changecase(EditBuffer *b, int offset, int *offsetp, int arg)
 
 void do_changecase_word(EditState *s, int arg)
 {
-    int offset, offset1;
+    int offset, offset1, end;
 
+    /* Determine the boundary before changing the case that defines it. */
     offset = word_right(s, 1);
-    while (offset < s->b->total_size) {
+    end = word_right(s, 0);
+    while (offset < end) {
+        int size = s->b->total_size;
         if (!eb_changecase(s->b, offset, &offset1, arg))
             break;
+        end += s->b->total_size - size;
         offset = offset1;
         if (arg == 2)
             arg = -2;

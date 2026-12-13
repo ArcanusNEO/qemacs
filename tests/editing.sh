@@ -69,6 +69,15 @@ check snake.txt 'abc_foo42Bar' 'abc_Bar' \
     +eval 'forward_word(2)' +eval 'backward_kill_word()'
 check whole.txt 'getHTTPResponseCode next' ' next' \
     +eval 'global_subword_mode(0)' +eval 'kill_word()'
+check case.txt 'getHTTPResponseCode' 'GEThttpResponseCode' \
+    +eval 'upcase_word()' +eval 'downcase_word()'
+check caps.txt '_getHTTPResponseCode' '_GetHTTPResponseCode' \
+    +eval 'capitalize_word()'
+check wholecase.txt 'getHTTPResponseCode' 'Gethttpresponsecode' \
+    +eval 'global_subword_mode(0)' +eval 'capitalize_word()'
+check mixed.txt 'one二三Foo' 'oneFoo' \
+    +eval 'forward_word(2)' +eval 'backward_kill_word()'
+check accents.txt 'caféBar' 'Bar' +eval 'kill_word()'
 check renamed.txt abc Xabc \
     +eval 'rename_buffer("new name")' +eval 'switch_to_buffer_other_window("second")' \
     +eval 'switch_to_buffer("new name")' +eval 'self_insert_command(88)'
@@ -168,6 +177,8 @@ check windows.txt abc '        abc' \
     +eval 'other_window()' +eval 'beginning_of_buffer()' +eval 'tabulate()'
 
 if test "$1" = qe && test "$2" = yes; then
+    check transpose.txt 'getHTTPResponseCode' 'HTTPgetResponseCode' \
+        +eval 'forward_word()' +eval 'transpose_words()'
     check Makefile 'all:\n' 'all:\n\t2' \
         +eval 'end_of_buffer()' +eval 'tabulate()' \
         +eval 'self_insert_command(tab_width + 48)'

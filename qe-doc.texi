@@ -175,7 +175,7 @@ C-o                     : open-line
 M-o                     : delete-horizontal-space
 @end example
 
-Word motion and word kills stop at subwords by default, e.g.,
+Word motion, killing, transposition and case conversion use subwords by default, e.g.,
 @code{get|HTTP|Response|Code}. Use @code{M-x global-subword-mode} to toggle
 this behavior. The kill ring holds the last 120 entries.
 
