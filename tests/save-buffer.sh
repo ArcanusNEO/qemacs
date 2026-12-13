@@ -141,6 +141,33 @@ run_qe +eval 'self_insert_command(65)' \
     +eval 'save_some_buffers(1)'
 printf keep | cmp - "$dir/conflict"
 
+# Simulate an external replacement through a different buffer. The first
+# editing key checks the file before inserting at the restored line/column.
+external_change() {
+    keys=$1
+    shift
+    printf 'abc\ndef\n' > "$file"
+    printf 'new header\nxyz\n' > "$dir/source"
+    run_qe +eval 'next_line()' +eval 'forward_char(2)' "$@" \
+        +eval "find_file(\"$dir/source\")" +eval 'mark_whole_buffer()' \
+        +eval "write_region(\"$file\")" +eval 'switch_to_buffer("test.txt")' \
+        +eval "define_kbd_macro(\"edit\", \"$keys\", \"\")" +eval 'edit()' \
+        +eval 'define_kbd_macro("cancel", "C-g", "")' +eval 'cancel()' \
+        +eval 'mark_whole_buffer()' +eval "write_region(\"$dir/snapshot\")"
+    cmp "$file" "$dir/source"
+}
+external_change X
+printf 'new header\nxyXz\n' | cmp - "$dir/snapshot"
+# Undo the typed X, then the entire automatic reload. Redo only the reload.
+external_change 'X C-_ C-_'
+printf 'abc\ndef\n' | cmp - "$dir/snapshot"
+external_change 'X C-_ C-_ C-x r'
+cmp "$dir/source" "$dir/snapshot"
+external_change X +eval 'self_insert_command(65)'
+printf 'abc\ndeAf\n' | cmp - "$dir/snapshot"
+external_change X +eval 'global_auto_revert_mode(0)'
+printf 'abc\ndef\n' | cmp - "$dir/snapshot"
+
 # A short write must leave the original intact, including below the
 # mmap threshold. Ignore SIGXFSZ so write() reports the failure.
 file=$dir/small.txt

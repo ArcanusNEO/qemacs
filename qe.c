@@ -3262,11 +3262,35 @@ void do_exchange_point_and_mark(EditState *s)
     s->center = 1;
 }
 
+/* Offset callbacks normally collapse every marker to the beginning on a
+ * whole-buffer deletion. Preserve point and scroll position in every view,
+ * including the saved view of a buffer that is not currently displayed. */
+typedef struct RevertPosition {
+    int *offset;
+    int line, col;
+} RevertPosition;
+
+static void save_revert_position(EditBuffer *b, RevertPosition *pos, int *offset)
+{
+    pos->offset = offset;
+    if (b->map_address) {
+        /* The underlying file may already have been truncated. */
+        pos->line = -1;
+        pos->col = *offset;
+    } else {
+        eb_get_pos(b, &pos->line, &pos->col, min_offset(*offset, b->total_size));
+    }
+}
+
 /* Stage the complete file before touching the old contents or their undo
  * history. In particular, a failed read is not an empty replacement. */
 static int reload_raw_buffer(EditBuffer *b, FILE *f, const struct stat *st)
 {
     EditBuffer *tmp;
+    EditBufferCallbackList *cb;
+    RevertPosition *positions;
+    struct stat after;
+    int i, count = 0;
     int len, readonly = b->flags & BF_READONLY;
 
     if (st->st_size > b->qs->max_load_size)
@@ -3274,18 +3298,46 @@ static int reload_raw_buffer(EditBuffer *b, FILE *f, const struct stat *st)
     tmp = qe_new_buffer(b->qs, "*revert*", BF_SYSTEM | BF_RAW);
     if (!tmp)
         return -1;
+    eb_record_file_stat(tmp, st);
     len = eb_raw_buffer_load1(tmp, f, 0);
-    if (len < 0 || len != st->st_size || len != tmp->total_size) {
-        len = -1;
-    } else {
-        b->flags &= ~BF_READONLY;
-        eb_set_undo_group(b, 1);
-        eb_delete_range(b, 0, b->total_size);
-        if (eb_insert_buffer(b, 0, tmp, 0, len) != len)
-            len = -1;
-        eb_set_undo_group(b, 0);
-        b->flags |= readonly;
+    if (len < 0 || len != st->st_size || len != tmp->total_size
+    ||  fstat(fileno(f), &after) || !eb_same_file_stat(tmp, &after)) {
+        eb_free(&tmp);
+        return -1;
     }
+    for (cb = b->first_callback; cb; cb = cb->next)
+        count += cb->callback == eb_offset_callback;
+    positions = qe_malloc_array(RevertPosition, count + 2);
+    if (!positions) {
+        eb_free(&tmp);
+        return -1;
+    }
+    count = 0;
+    for (cb = b->first_callback; cb; cb = cb->next) {
+        if (cb->callback == eb_offset_callback)
+            save_revert_position(b, &positions[count++], cb->opaque);
+    }
+    if (b->saved_data) {
+        EditState *view = (EditState *)(void *)b->saved_data;
+        save_revert_position(b, &positions[count++], &view->offset);
+        save_revert_position(b, &positions[count++], &view->offset_top);
+    }
+    b->flags &= ~BF_READONLY;
+    eb_set_undo_group(b, 1);
+    if (b->map_address)
+        eb_clear(b);  /* Do not read a stale mapping into the undo log. */
+    else
+        eb_delete_range(b, 0, b->total_size);
+    if (eb_insert_buffer(b, 0, tmp, 0, len) != len)
+        len = -1;
+    eb_set_undo_group(b, 0);
+    b->flags |= readonly;
+    for (i = 0; i < count; i++) {
+        RevertPosition *pos = &positions[i];
+        *pos->offset = pos->line < 0 ? min_offset(pos->col, b->total_size)
+                                     : eb_goto_pos(b, pos->line, pos->col);
+    }
+    qe_free(&positions);
     eb_free(&tmp);
     return len;
 }
@@ -3334,7 +3386,8 @@ static int reload_buffer(EditState *s, EditBuffer *b, int reload)
 
     if (ret < 0) {
       fail:
-        put_error(s, "Could not load '%s'", b->filename);
+        if (s)
+            put_error(s, "Could not load '%s'", b->filename);
         return -1;
     }
     return ret;
@@ -3760,6 +3813,10 @@ static void do_line_number_mode(EditState *s, int argval) {
 
 static void do_global_subword_mode(EditState *s, int argval) {
     update_setting(s, "global-subword-mode", &s->qs->global_subword_mode, argval);
+}
+
+static void do_global_auto_revert_mode(EditState *s, int argval) {
+    update_setting(s, "global-auto-revert-mode", &s->qs->global_auto_revert_mode, argval);
 }
 
 static void do_column_number_mode(EditState *s, int argval) {
@@ -10446,10 +10503,6 @@ int qe_load_file(EditState *s, const char *filename1, int lflags, int bflags)
 
     eb_set_filename(b, filename);
 
-    /* XXX: should actually initialize SAVED_DATA area in new buffer */
-    s->offset = 0;
-    s->wrap = WRAP_AUTO;  /* default mode may override this */
-
     /* First we try to read the first block to determine the data type */
     if (stat(filename, &st) < 0) {
         int st_errno = errno;
@@ -10831,15 +10884,13 @@ static void revert_buffer_confirm_cb(QEmacsState *qs, void *opaque, int yes)
 {
     EditBuffer *b = opaque;
     EditState *s = qs->active_window;
-    int line, col, len;
+    int len;
 
     if (!yes || !qe_check_buffer(qs, &b) || !s || s->b != b)
         return;
-    eb_get_pos(b, &line, &col, s->offset);
     len = reload_buffer(s, b, TRUE);
     if (len >= 0) {
         b->file_ignore = 0;
-        s->offset = eb_goto_pos(b, line, col);
         qe_deactivate_region(s);
         qs->complete_refresh = 1;
         put_read_message(s, b->filename, len);
@@ -10954,6 +11005,13 @@ static void qe_check_buffer_file_key_save(QEmacsState *qs, void *opaque, int ch)
     qe_check_buffer_file_key(qs, opaque, ch, TRUE);
 }
 
+static int can_auto_revert(EditBuffer *b)
+{
+    return b->qs->global_auto_revert_mode && !b->modified && b->file_stat_valid
+        && b->data_type == &raw_data_type && *b->filename
+        && !(b->flags & (BF_SYSTEM | BF_DIRED | BF_SHELL | BF_LOADING | BF_SAVING));
+}
+
 int qe_check_buffer_file(EditBuffer *b, int mode)
 {
     struct stat st;
@@ -10978,7 +11036,7 @@ int qe_check_buffer_file(EditBuffer *b, int mode)
     if (eb_same_file_stat(b, &st))
         return CBF_SAME;
 
-    if (st.st_size >= b->file_size) {
+    if (st.st_size == b->total_size && !b->map_address) {
         int size1, size2, pos = 0;
         FILE *fp = fopen(b->filename, "rb");
         if (!fp)
@@ -10999,43 +11057,26 @@ int qe_check_buffer_file(EditBuffer *b, int mode)
                 return CBF_SAME_CONTENTS;
             }
             size2 = eb_read(b, pos, buf2, size1);
-            if (!memcmp(buf1, buf2, size2)) {
-                if (size1 == size2) {
-                    pos += size1;
-                    continue;
-                }
-                // file has extra data
-                if (mode == CBF_CHECK && pos + size2 == b->total_size) {
-                    int saved = b->save_log;
-                    b->save_log = 0;
-                    b->file_ignore++;
-                    pos += size2;
-                    size1 -= size2;
-                    eb_insert(b, pos, buf1 + size2, size1);
-                    pos += size1;
-                    while ((size1 = fread(buf1, 1, sizeof(buf1), fp)) > 0) {
-                        eb_insert(b, pos, buf1, size1);
-                        pos += size1;
-                    }
-                    // should have pos == st.st_size
-                    fclose(fp);
-                    eb_set_modified(b, 0);
-                    b->file_ignore--;
-                    b->save_log = saved;
-                    eb_record_file_stat(b, &st);
-                    put_status(qs->active_window, "File data was appended");
-                    return CBF_APPENDED;
-                }
-                // no auto_append or size mismatch
-            } else {
-                // file contents differs
-            }
-            break;
+            if (size1 != size2 || memcmp(buf1, buf2, size1))
+                break;
+            pos += size1;
         }
         fclose(fp);
     }
     // file contents differs
     if (mode == CBF_VERIFY)
+        return CBF_CHANGED;
+    if ((mode == CBF_CHECK || mode == CBF_POLL || mode == CBF_MODIFY)
+    &&  can_auto_revert(b) && reload_buffer(NULL, b, TRUE) >= 0) {
+        if (qs->last_yank_buffer == b) {
+            qs->last_yank_window = NULL;
+            qs->last_yank_buffer = NULL;
+        }
+        qs->complete_refresh = 1;
+        put_status(qs->active_window, "Reverted %s", b->name);
+        return CBF_RELOADED;
+    }
+    if (mode == CBF_POLL)
         return CBF_CHANGED;
     qe_stop_macro(qs);
 
@@ -11056,6 +11097,27 @@ int qe_check_buffer_file(EditBuffer *b, int mode)
         break;
     }
     return CBF_PROMPT;
+}
+
+#define AUTO_REVERT_INTERVAL_MS 2000
+
+static void auto_revert_tick(void *opaque)
+{
+    QEmacsState *qs = opaque;
+    EditBuffer *b;
+    int refresh = 0;
+
+    /* A prompt or incremental search may hold offsets into the buffer. */
+    if (qs->global_auto_revert_mode && !qs->key_ctx.grab_key_cb
+    &&  qs->active_window && !(qs->active_window->flags & WF_MINIBUF)) {
+        for (b = qs->first_buffer; b; b = b->next) {
+            if (can_auto_revert(b) && qe_check_buffer_file(b, CBF_POLL) == CBF_RELOADED)
+                refresh = 1;
+        }
+        if (refresh)
+            qe_display(qs);
+    }
+    qs->auto_revert_timer = url_add_timer(qs->up, AUTO_REVERT_INTERVAL_MS, qs, auto_revert_tick);
 }
 
 static void do_suspend_qemacs(EditState *s, int argval)
@@ -13050,6 +13112,9 @@ static const CmdDef basic_commands[] = {
     CMD2( "revert-buffer", "",
           "Replace the current buffer with the contents of its visited file",
           do_revert_buffer, ES, "#")
+    CMD2( "global-auto-revert-mode", "",
+          "Toggle automatic reloading of unmodified file buffers",
+          do_global_auto_revert_mode, ESi, "P")
     CMD2( "save-some-buffers", "C-x s",
           "Ask which modified files to save; with a prefix save all",
           do_save_some_buffers, ESi, "#P")
@@ -13632,6 +13697,7 @@ static int qe_init(QEmacsState *qs, int argc, char **argv)
 
     qs->hilite_region = 1;
     qs->global_subword_mode = 1;
+    qs->global_auto_revert_mode = 1;
     qs->line_number_mode = 1;
     qs->column_number_mode = 1;
     qs->shell_mode_auto_interactive = 1;
@@ -13844,8 +13910,11 @@ int main(int argc, char **argv)
     QEmacsState *qs = &qe_state;
     int status = qe_init(qs, argc, argv);
 
-    if (!status)
+    if (!status) {
+        qs->auto_revert_timer = url_add_timer(qs->up, AUTO_REVERT_INTERVAL_MS, qs, auto_revert_tick);
         status = url_main_loop(qs->up);
+        url_kill_timer(qs->up, &qs->auto_revert_timer);
+    }
 
 #ifdef CONFIG_ALL_KMAPS
     /* unmap/free input methods file */

@@ -250,6 +250,14 @@ Use @code{M-x kill-buffer} to choose a buffer by name and
 @code{M-x revert-buffer} to reload the current file. Answer confirmations with a
 single @kbd{y} or @kbd{n}, or cancel with @kbd{C-g}.
 
+Unmodified regular file buffers automatically reload external changes.
+QEmacs checks every two seconds, when switching buffers and before editing.
+Buffers with unsaved changes retain their contents. Use
+@code{M-x global-auto-revert-mode} to toggle automatic reloading.
+
+Press @kbd{C-_} once to undo a manual or automatic reload. Reloading a
+memory-mapped file clears the buffer's undo history and cannot be undone.
+
 @kbd{C-x s} asks about each modified file. Use @kbd{!} to save all
 remaining files, @kbd{.} to save just this one and stop, or @kbd{q} to
 stop. @kbd{C-u C-x s} saves all modified files without asking.

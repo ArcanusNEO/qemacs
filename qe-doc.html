@@ -443,6 +443,14 @@ visited file was deleted, <kbd>C-x C-s</kbd> recreates it even without new edits
 <code>M-x revert-buffer</code> to reload the current file. Answer confirmations
 with a single <kbd>y</kbd> or <kbd>n</kbd>, or cancel with <kbd>C-g</kbd>.</p>
 
+<p>Unmodified regular file buffers automatically reload external changes.
+QEmacs checks every two seconds, when switching buffers and before editing.
+Buffers with unsaved changes retain their contents. Use
+<code>M-x global-auto-revert-mode</code> to toggle automatic reloading.</p>
+
+<p>Press <kbd>C-_</kbd> once to undo a manual or automatic reload. Reloading a
+memory-mapped file clears the buffer's undo history and cannot be undone.</p>
+
 <p><kbd>C-x s</kbd> asks about each modified file. Use <kbd>!</kbd> to save all
 remaining files, <kbd>.</kbd> to save just this one and stop, or <kbd>q</kbd> to
 stop. <kbd>C-u C-x s</kbd> saves all modified files without asking.</p>
